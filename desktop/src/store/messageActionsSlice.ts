@@ -9,8 +9,8 @@ import { persist, scheduleStatsRecompute } from "./persist";
 import { pruneChatFolderRefs } from "./chatFolderCleanup";
 import { isRetryableOutgoing } from "./outgoingRetry";
 import { mergeMessagesByTime, outgoingSentAt, messageOrderTime } from "./messageOrdering";
-import { earliestConversationMessage, isConversationOutgoing } from "@/lib/leadInbox";
-import { latestSuccessfulOutgoing } from "@/lib/chatActivity";
+import { isConversationOutgoing } from "@/lib/leadInbox";
+import { chatHasMessageHistory, withOutgoingChatHistory } from "@/lib/chatActivity";
 
 export function createMessageActionsSlice({
   set,
@@ -103,24 +103,20 @@ export function createMessageActionsSlice({
       };
       set((state) => ({
         messages: [...state.messages, msg],
-        chats: state.chats.map((c) =>
-          c.id === chatId
-            ? {
-                ...c,
-                lastMessage: input.body,
-                lastMessageDirection: "out",
-                lastSuccessfulOutgoing:latestSuccessfulOutgoing(c.lastSuccessfulOutgoing,msg),
-                replyPendingSince: isConversationOutgoing(msg) ? ""
-                  : c.replyPendingSince ?? (c.lastMessageDirection === "in" ? c.updatedAt : ""),
-                hasOutgoingHistory:
-                  c.hasOutgoingHistory || isConversationOutgoing(msg),
-                firstConversationMessage: earliestConversationMessage(c.firstConversationMessage, msg),
-                hasMessageHistory: c.hasMessageHistory || isConversationOutgoing(msg),
-                updatedAt: sentAt,
-                unread: 0,
-              }
-            : c
-        ),
+        chats: state.chats.map((chat) => {
+          if (chat.id !== chatId) return chat;
+          const history = withOutgoingChatHistory(chat, msg);
+          return {
+            ...history,
+            hasMessageHistory: history.hasMessageHistory ?? chatHasMessageHistory(chat),
+            lastMessage: input.body,
+            lastMessageDirection: "out",
+            replyPendingSince: isConversationOutgoing(msg) ? ""
+              : chat.replyPendingSince ?? (chat.lastMessageDirection === "in" ? chat.updatedAt : ""),
+            updatedAt: sentAt,
+            unread: 0,
+          };
+        }),
       }));
       if (contactId && (status === "sent" || status === "local")) {
         get().logActivity(
@@ -184,8 +180,7 @@ export function createMessageActionsSlice({
         set((state) => ({
           chats: state.chats.map((chat) =>
             chat.id === next.chatId
-              ? { ...chat, hasOutgoingHistory: true, hasMessageHistory: true,lastSuccessfulOutgoing:latestSuccessfulOutgoing(chat.lastSuccessfulOutgoing,next),
-                  firstConversationMessage: earliestConversationMessage(chat.firstConversationMessage, next),
+              ? { ...withOutgoingChatHistory(chat, next),
                   replyPendingSince: !chat.replyPendingSince || messageOrderTime(next) >= chat.replyPendingSince ? "" : chat.replyPendingSince }
               : chat
           ),

@@ -1611,7 +1611,7 @@ function statusPayload() {
     capabilities: { nativeVideo: true, nativeVideoStream: true, documentStream: true },
     qrDataUrl: connection === "qr" ? qrDataUrl : "",
     user,
-    lastError,
+    lastError: syncStorage.receivingPaused ? syncStorage.warning : lastError,
     hasQr: connection === "qr" && Boolean(qrDataUrl),
     reconnectAttempts,
     lastDisconnectAt,

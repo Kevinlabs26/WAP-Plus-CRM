@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -36,6 +36,20 @@ test("useEncryptedMultiFileAuthState encrypts creds and keys at rest and round-t
     assert.deepEqual(Array.from(syncKeys["key-1"].keyData), [1, 2, 3, 4]);
     const sessions = await reloaded.state.keys.get("session", ["peer:1/2"]);
     assert.equal(Buffer.from(sessions["peer:1/2"].token).toString("utf8"), "secret-session");
+
+    const invalidId = "invalid\\key";
+    const keys = reloaded.state.keys;
+    await assert.rejects(keys.get("session", [invalidId]), /Invalid Baileys auth file name/);
+    await assert.rejects(keys.set({ session: { [invalidId]: { token: Buffer.alloc(1) } } }), /Invalid Baileys auth file name/);
+    await assert.rejects(keys.set({ session: { [invalidId]: null } }), /Invalid Baileys auth file name/);
+
+    const blockedPath = join(workDir, "session-blocked.json");
+    await mkdir(blockedPath);
+    const pendingKeys = { session: { blocked: { token: Buffer.from("retry") } } };
+    await assert.rejects(keys.set(pendingKeys));
+    await rm(blockedPath, { recursive: true });
+    await keys.set(pendingKeys);
+    assert.deepEqual((await keys.get("session", ["blocked"])).blocked, pendingKeys.session.blocked);
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }

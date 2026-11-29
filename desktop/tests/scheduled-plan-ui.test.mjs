@@ -135,8 +135,9 @@ test('folder bulk shows other-account members and names each excluded member',()
  const rendered=JSON.stringify(h.nodes());
  assert.match(rendered,/Cross account/);
  assert.match(rendered,/Account B/);
- assert.ok(h.find('planQueue.blockedTargets{"count":4}'));
- for(const reason of ['history','address','duplicate','missing']) assert.ok(rendered.includes(`planQueue.blocked.${reason}`));
+ assert.ok(h.find('planQueue.blockedTargets{"count":3}'));
+ for(const reason of ['history','address','missing']) assert.ok(rendered.includes(`planQueue.blocked.${reason}`));
+ assert.ok(!rendered.includes('planQueue.blocked.duplicate'));
  nodes(h.find('quickLibrary.selectPage') || h.nodes().find(node => node.type === 'label' && node.props.children?.includes?.('quickLibrary.selectPage')))
   .find(node => node.props.type === 'checkbox').props.onChange({target:{checked:true}});
  h.render();
@@ -176,6 +177,44 @@ test('invalid pace, changed target ownership and persistence failures cannot cre
  h.state.failPersist=false;h.state.hydrated=false;await assert.rejects(saveScheduledPlan(base),/restoring/);
 });
 
+test('operator-confirmed first contacts enter preview and only persist after confirmation',async()=>{
+ const h=harness(ScheduledPlanDialog,{chatIds:['two'],initialStartNow:true});
+ h.state.chats=h.state.chats.map(chat=>chat.id==='two'?{...chat,hasMessageHistory:undefined}:chat);
+ h.render();
+ await h.click('planQueue.confirmFirstContacts{"count":1}');
+ h.nodes().find(n=>n.type==='textarea').props.onChange({target:{value:'Preview test'}});
+ h.render();await h.submit();
+ assert.ok(h.find('planQueue.confirmBulk'));
+ assert.equal(h.state.settings.scheduledPlans.length,0);
+ await h.submit();
+ assert.equal(h.state.settings.scheduledPlans[0].items[0].confirmedFirstContact,true);
+ assert.equal(h.state.settings.scheduledPlans[0].items[0].accountId,'a');
+});
+
+test('first-contact quotas alternate accounts in queues and preserve the existing account',async()=>{
+ const h=harness(ScheduledPlanDialog,{chatIds:['two','three','four','five'],initialStartNow:true});
+ h.state.settings.waAccounts.push({id:'b',label:'Account B'});
+ h.state.contacts=[...h.state.contacts,{id:'c3',phone:'+12025550124',accountId:'a'},{id:'c4',phone:'+12025550125',accountId:'b'},
+  {id:'c5',phone:'+12025550126',accountId:'a'}];
+ h.state.chats=[...h.state.chats,{id:'three',contactId:'c3',accountId:'a',hasMessageHistory:false},
+  {id:'four',contactId:'c4',accountId:'b',hasMessageHistory:true,updatedAt:future()},
+  {id:'five',contactId:'c5',accountId:'a',hasMessageHistory:false}];
+ h.render();
+ h.nodes().find(n=>n.type==='label'&&n.props.children?.includes?.('allocation.title')).props.children[0].props.onChange({target:{checked:true}});
+ h.render();
+ h.find('allocation.quota{"name":"Account A"}').props.onChange({target:{value:'2'}});
+ h.render();
+ h.nodes().find(n=>n.type==='textarea').props.onChange({target:{value:'Preview test'}});
+ h.render();await h.submit();
+ assert.equal(h.find('planQueue.confirmBulk'),undefined);
+ h.find('allocation.quota{"name":"Account B"}').props.onChange({target:{value:'1'}});
+ h.render();await h.submit();
+ assert.ok(h.find('planQueue.confirmBulk'));
+ assert.equal(h.state.settings.scheduledPlans.length,0);
+ await h.submit();
+ assert.deepEqual(h.state.settings.scheduledPlans[0].items.map(i=>[i.chatId,i.accountId]),[['two','a'],['three','b'],['four','b'],['five','a']]);
+});
+
 test('finished plans do not consume active plan capacity',async()=>{
  const h=harness(ScheduledPlanDialog,{chatIds:['one']});
  const base={title:'test',text:'text',dueAt:future(),timeZone:'Europe/Paris',gapSec:30,items:[{id:'one',chatId:'one',contactId:'c1',contactName:'One',recipient:'12345@g.us',accountId:'a',status:'pending'}]};
@@ -191,9 +230,18 @@ test('native time and number edits committed on submit are used in both preview 
  h.nodes().find(n=>n.type==='select').props.onChange({target:{value:'template'}});h.render();
  const chosenTime=new Date(Date.now()+86400000).toISOString().slice(0,16);
  h.nodes().find(n=>n.props.type==='datetime-local').props.ref.current={value:chosenTime};
- h.nodes().find(n=>n.props.type==='number').props.ref.current={value:'45'};
- await h.submit();await h.submit();
- assert.equal(h.state.settings.scheduledPlans[0].dueAt,new Date(chosenTime).toISOString());assert.equal(h.state.settings.scheduledPlans[0].gapSec,45);
+ const [minGap,maxGap]=h.nodes().filter(n=>n.props.type==='number'&&n.props.ref);
+ minGap.props.ref.current={value:'60'};
+ maxGap.props.ref.current={value:'59'};
+ await h.submit();
+ assert.ok(h.find('planQueue.invalidTime'));
+ maxGap.props.ref.current={value:'90'};
+ await h.submit();
+ assert.ok(h.find('planQueue.confirm'));
+ assert.equal(h.state.settings.scheduledPlans.length,0);
+ await h.submit();
+ assert.equal(h.state.settings.scheduledPlans[0].dueAt,new Date(chosenTime).toISOString());assert.equal(h.state.settings.scheduledPlans[0].gapSec,60);
+ assert.equal(h.state.settings.scheduledPlans[0].gapMaxSec,90);
 });
 
 test('choosing a template cancels a stale attachment read rather than overwriting the template attachment',()=>{

@@ -13,6 +13,7 @@ type Dependencies = {
   finish: (messageId: string, result: ScheduledPlanSendResult) => void;
   messages?: () => Message[];
   now?: () => number;
+  random?: () => number;
   hasTurn?: (id: string) => boolean;
 };
 
@@ -151,7 +152,9 @@ export function createScheduledPlanRunner(deps: Dependencies) {
           const cooling = result.error === "rate_limited" || result.error === "baileys_not_connected";
           const stepIndex = item.stepIndex || 0;
           const moreSteps = result.ok && stepIndex + 1 < planSteps(plan).length;
-          const gap = activePlanStep(plan,item)?.gapSec || plan.gapSec;
+          const fixedStepGap = activePlanStep(plan,item)?.gapSec;
+          const range = (plan.gapMaxSec ?? plan.gapSec) - plan.gapSec;
+          const gap = fixedStepGap ?? (plan.gapSec + (range > 0 ? (deps.random ?? Math.random)() * range : 0));
           const status = result.ok ? moreSteps ? cancelled ? "cancelled" : "pending" : "sent" : result.uncertain ? "unknown" : cancelled ? "cancelled" : cooling || result.error === "automation_cancelled" ? "pending" : "failed";
           const next = changeItem(current, item.id, { status, sentAt: result.ok && !moreSteps ? iso(finished) : undefined, error: result.ok ? undefined : result.message || result.error,
             stepIndex: result.ok ? stepIndex + 1 : stepIndex, messageId: moreSteps ? undefined : messageId,

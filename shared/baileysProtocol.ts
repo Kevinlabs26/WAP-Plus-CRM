@@ -45,6 +45,7 @@ export interface BaileysBridgeStatus {
   presenceEventCount?: number;
   lastPresenceDebug?: Record<string, unknown> | null;
   eventCursor?: number;
+  syncStorage?: { receivingPaused: boolean };
   capabilities?: { nativeVideo?: boolean; nativeVideoStream?: boolean; documentStream?: boolean };
 }
 

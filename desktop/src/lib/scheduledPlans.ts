@@ -10,6 +10,7 @@ export type ScheduledPlanItem = {
   status: "pending" | "sending" | "sent" | "failed" | "unknown" | "cancelled";
   messageId?: string; error?: string; sentAt?: string;
   retired?: boolean;
+  confirmedFirstContact?: boolean;
   stepIndex?: number;
   messageIds?: string[];
   sequenceActivityAt?: string;
@@ -19,6 +20,7 @@ export type ScheduledPlan = {
   id: string; title: string; text: string; media?: SettingsQuickReply["media"];
   mediaUnavailable?: boolean;
   dueAt: string; timeZone: string; createdAt: string; gapSec: number;
+  gapMaxSec?: number;
   status: "pending" | "running" | "paused" | "expired" | "done" | "cancelled";
   startedAt?: string; offlineSince?: string; nextAttemptAt?: string; cooldownUntil?: string; error?: string; items: ScheduledPlanItem[];
   steps?: ScheduledPlanStep[];
@@ -95,6 +97,9 @@ export function broadcastCoolingAccounts(campaign: BroadcastCampaign, now: numbe
 export const MAX_SCHEDULED_PLANS = 100;
 export const MAX_SCHEDULED_PLAN_ITEMS = 1000;
 export const MIN_SCHEDULED_GAP_SEC = 20;
+export function validScheduledGap(min: number, max = min) {
+  return Number.isFinite(min) && Number.isFinite(max) && min >= MIN_SCHEDULED_GAP_SEC && max >= min && max <= 3600;
+}
 export const SCHEDULED_START_GRACE_MS = 15 * 60_000;
 
 export function scheduledMediaBytes(media: SettingsQuickReply["media"]): number {
@@ -162,7 +167,7 @@ export function scheduledPlanHistoryAccounts(state: Pick<TargetState, "chats" | 
 }
 
 /** Preserve the conversation account, including when only the customer has sent a message. */
-export function inspectScheduledPlanTargets(state: TargetState, chatIds?: string[], defaultAccountId?: string) {
+export function inspectScheduledPlanTargets(state: TargetState, chatIds?: string[], defaultAccountId?: string, confirmedFirstContacts?: ReadonlySet<string>, firstContactAccounts?: ReadonlyMap<string, string>) {
   const contacts = new Map(state.contacts.map(contact => [contact.id, contact]));
   const selected = chatIds ? new Set(chatIds) : null;
   const seen = new Set<string>();
@@ -188,22 +193,23 @@ export function inspectScheduledPlanTargets(state: TargetState, chatIds?: string
     }
     const key = recipientKey("", recipient);
     const original = known.get(key)?.accountId;
-    if (!isGroup && !original && (known.has(key) || unknown.has(key))) {
+    const confirmedFirstContact = !isGroup && !original && !known.has(key) && unknown.has(key) && confirmedFirstContacts?.has(chat.id);
+    if (!isGroup && !original && (known.has(key) || unknown.has(key) && !confirmedFirstContact)) {
       blocked.push({ chatId: chat.id, name, reason: known.has(key) ? "account" : "history" }); continue;
     }
     const accountId = isGroup ? chat.accountId || contactAccountId || chat.phoneId
-      : original || defaultAccountId || chat.accountId || contact.accountId || "wa-default";
+      : original || firstContactAccounts?.get(chat.id) || defaultAccountId || chat.accountId || contact.accountId || "wa-default";
     if (!accountId || !accounts.has(accountId)) { blocked.push({ chatId: chat.id, name, reason: "account" }); continue; }
     if (seen.has(key)) { blocked.push({ chatId: chat.id, name, reason: "duplicate" }); continue; }
     seen.add(key);
-    items.push({ id: chat.id, chatId: chat.id, contactId: contact.id, contactName: contact.name || chat.contactName || recipient, recipient, accountId, status: "pending" });
+    items.push({ id: chat.id, chatId: chat.id, contactId: contact.id, contactName: contact.name || chat.contactName || recipient, recipient, accountId, status: "pending", ...(confirmedFirstContact ? { confirmedFirstContact: true } : {}) });
   }
   for (const chatId of selected || []) if (!found.has(chatId)) blocked.push({ chatId, name: chatId, reason: "missing" });
   return { items, blocked };
 }
 
-export function scheduledPlanTargets(state: TargetState, chatIds?: string[], defaultAccountId?: string) {
-  return inspectScheduledPlanTargets(state, chatIds, defaultAccountId).items;
+export function scheduledPlanTargets(state: TargetState, chatIds?: string[], defaultAccountId?: string, confirmedFirstContacts?: ReadonlySet<string>, firstContactAccounts?: ReadonlyMap<string, string>) {
+  return inspectScheduledPlanTargets(state, chatIds, defaultAccountId, confirmedFirstContacts, firstContactAccounts).items;
 }
 
 export function scheduledFolderChatIds(settings: TargetState["settings"], folderId: string, includeChildren: boolean) {
@@ -252,6 +258,7 @@ export function normalizeScheduledPlans(raw: unknown): ScheduledPlan[] {
       seen.add(key);
       const status = ["pending", "sent", "failed", "unknown", "cancelled"].includes(item.status) ? item.status : "unknown";
       return [{ id: String(item.id || item.chatId), chatId: item.chatId, contactId: item.contactId, accountId: item.accountId, recipient: item.recipient, retired: item.retired === true,
+        confirmedFirstContact: item.confirmedFirstContact === true || undefined,
         contactName: String(item.contactName || "").slice(0, 120), status, error: item.status === "sending" ? "planQueue.interrupted" : item.error ? String(item.error).slice(0, 300) : undefined,
         messageId: item.messageId ? String(item.messageId) : undefined, sentAt: item.sentAt ? String(item.sentAt) : undefined,
         stepIndex: Number.isInteger(item.stepIndex) && item.stepIndex! >= 0 ? item.stepIndex : 0,
@@ -295,7 +302,7 @@ export function normalizeScheduledPlans(raw: unknown): ScheduledPlan[] {
     const invalidWindow = !!(p.quietHours && !quietHours || p.endAt && !Number.isFinite(Date.parse(p.endAt)));
     if (invalidWindow) {status = "paused";mediaUnavailable=true;}
     return [{ id: p.id, title: String(p.title || "").slice(0, 80), text: String(p.text || "").slice(0, 4000), media, mediaUnavailable,
-      gapSec,
+      gapSec, gapMaxSec: typeof p.gapMaxSec === "number" && validScheduledGap(gapSec, p.gapMaxSec) ? p.gapMaxSec : undefined,
       steps: steps.length ? steps : undefined, nativeMedia: p.nativeMedia === true, audioMode: ["file", "audio", "voice"].includes(p.audioMode || "") ? p.audioMode : undefined, priority: Number.isFinite(p.priority) ? p.priority : 0,
       endAt: p.endAt ? String(p.endAt) : undefined, quietHours,
       dueAt: String(p.dueAt || ""), timeZone, createdAt: String(p.createdAt || p.dueAt), status, items,

@@ -34,6 +34,30 @@ test('200000 history messages survive encrypted batch writes, ring overflow, res
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
+test('a burst above 32 MiB drains without pausing and is replayable after restart', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'wap-events-burst-'));
+ const key = randomBytes(32);
+ try {
+  let pauses = 0;
+  let spool = await createEventSpool(dir, key, { onPause: () => pauses++ });
+  const body = 'x'.repeat(1024 * 1024);
+  for (let seq = 1; seq <= 34; seq++) {
+   spool.record({ seq, type: 'messages.sync', payload: { items: [{ id: seq, body }] } });
+  }
+  assert.ok(spool.health.pendingBytes > 32 * 1024 * 1024);
+  assert.equal(spool.health.warningCode, 'backlog');
+  assert.equal(spool.health.receivingPaused, false);
+  await spool.flush();
+  assert.equal(spool.health.pendingBytes, 0);
+  assert.equal(pauses, 0);
+  spool = await createEventSpool(dir, key);
+  assert.deepEqual((await spool.read(0)).map(event => event.seq),
+   Array.from({ length: 34 }, (_, index) => index + 1));
+ } finally {
+  rmSync(dir, { recursive: true, force: true });
+ }
+});
+
 test('HTTP event pages are replayable until an explicit saved checkpoint and reject invalid cursors',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'wap-events-http-'));
  try{

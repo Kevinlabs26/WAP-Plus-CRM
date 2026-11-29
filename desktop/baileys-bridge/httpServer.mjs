@@ -132,9 +132,9 @@ export function createBaileysRequestHandler(getD) {
           ) {
             d.ingestStoreContacts(storeContacts);
           }
-        } catch (e) {
+        } catch {
           console.log(
-            `[wap-sync][${aid}] /sync store-read-error ${e?.message || e}`
+            `[wap-sync][${aid}] /sync store-read-error`
           );
         }
         // 手动同步：强制拉参与群 subject，避免侧栏一直显示「群聊」
@@ -149,7 +149,7 @@ export function createBaileysRequestHandler(getD) {
             });
           } catch (e) {
             console.log(
-              `[wap-sync][${aid}] /sync group-hydrate-error ${e?.message || e}`
+              `[wap-sync][${aid}] /sync group-hydrate-error`
             );
             groupHydrate = { error: String(e?.message || e) };
           }
@@ -602,7 +602,7 @@ if (req.method === "POST" && url.pathname === "/restart") {
         } else if (hasAudio || mediaType === "audio" || mediaType === "ptt") {
           const asPtt = ptt !== false; // 默认语音条
           console.log(
-            `[ptt] input len=${String(audioDataUrl || "").length} mime=${mimeIn || "-"} seconds=${seconds} ptt=${asPtt}`
+            `[ptt] input len=${String(audioDataUrl || "").length} ptt=${asPtt}`
           );
           let buf;
           let mimetype;
@@ -646,9 +646,7 @@ if (req.method === "POST" && url.pathname === "/restart") {
             },
             quotedOpt ? { quoted: quotedOpt } : undefined
           );
-          console.log(
-            `[ptt] sent id=${result?.key?.id} type=${result?.message?.audioMessage ? "audio" : JSON.stringify(Object.keys(result?.message || {}))} seconds=${result?.message?.audioMessage?.seconds} ptt=${result?.message?.audioMessage?.ptt} mimetype=${result?.message?.audioMessage?.mimetype} len=${result?.message?.audioMessage?.fileLength}`
-          );
+          console.log("[ptt] sent");
         } else if (hasVideo || mediaType === "video") {
           const parsed = parseDataUrl(videoDataUrl);
           if (!parsed?.buf?.length || parsed.mime !== "video/mp4" || parsed.buf.length > MAX_VIDEO_BYTES) return json(res,400,{error:"视频需为不超过100 MB的MP4文件；更大视频请先压缩"});

@@ -13,12 +13,15 @@ import { recipientKey } from "@/lib/scheduledPlans";
 export function ChatAiStatusBar({chatId,accountId,connected,thread,recipient,isGroup=false}:{chatId:string;accountId:string;connected:boolean;thread:readonly Message[];recipient?:string;isGroup?:boolean}) {
   const {t}=useI18n();
   const settings=useAppStore(state=>state.settings);
+  const chats=useAppStore(state=>state.chats);
+  const contacts=useAppStore(state=>state.contacts);
+  const membership={chats,contacts};
   const runtime=useAutoReplyRuntime(state=>state.byChat[chatId]);
   const [editing,setEditing]=useState("");
   const [now,setNow]=useState(Date.now);
   useEffect(()=>{const timer=window.setInterval(()=>setNow(Date.now()),30_000);return()=>window.clearInterval(timer);},[]);
   const profile=resolveAiReplyProfile(settings,accountId,chatId);
-  const scope=resolveAutoReplyScope(settings,chatId,isGroup);
+  const scope=resolveAutoReplyScope(settings,chatId,isGroup,membership);
   const override=settings.aiAutoReplyManualChatIds?.includes(chatId)?"manual":settings.aiAutoReplyModeByChatId?.[chatId]||"inherit";
   const followsSettings=!settings.aiAutoReplyManualChatIds?.includes(chatId)&&!settings.aiAutoReplyModeByChatId?.[chatId];
   const inheritedLabel=followsSettings&&isGroup&&scope.source==="group"
@@ -26,7 +29,7 @@ export function ChatAiStatusBar({chatId,accountId,connected,thread,recipient,isG
     : followsSettings&&(scope.source==="folder"||scope.source==="default")
     ? t(scope.source==="folder"?(scope.mode==="auto"?"aiChat.followFolderAuto":"aiChat.followFolderManual"):(scope.mode==="auto"?"aiChat.followGlobalAuto":"aiChat.followGlobalManual"))
     : t("crmPanel.inheritShort");
-  const status=getChatAiStatus({settings,chatId,accountId,connected,thread,runtime,isGroup,now});
+  const status=getChatAiStatus({settings,chatId,accountId,connected,thread,runtime,isGroup,now,membership});
   const statusTitle=[status.reason,isGroup&&scope.mode==="auto"?t("autoReplyScope.groupJudges"):""].filter(Boolean).join(" · ");
   const templates=profile.templateIds?.map(id=>settings.aiPromptTemplates.find(template=>template.id===id)?.name).filter(Boolean).join(" + ");
   const source=templates||profile.folderName||t(`folderAi.source.${profile.source}`,{name:profile.folderName||""});

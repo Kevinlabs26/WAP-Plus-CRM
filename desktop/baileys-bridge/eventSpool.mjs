@@ -4,6 +4,8 @@ import { join } from "node:path";
 
 const MAGIC = Buffer.from("WAP-SYNC-1\0");
 const BATCH_BYTES = 512 * 1024;
+const PENDING_WARNING_BYTES = 32 * 1024 * 1024;
+const PENDING_PAUSE_BYTES = 64 * 1024 * 1024;
 const formatBytes = value => value < 1024 * 1024
   ? `${Math.ceil(value / 1024)} KB`
   : `${(value / (1024 * 1024)).toFixed(1)} MB`;
@@ -118,12 +120,17 @@ export async function createEventSpool(directory, key, { warningBytes = 256 * 10
   return {
     get sequence() { return sequence; },
     get health() {
-      const backlog = pendingBytes > 32 * 1024 * 1024 || diskBytes > warningBytes;
+      const backlog = pendingBytes >= PENDING_WARNING_BYTES || diskBytes > warningBytes;
       const warningCode = receivingPaused ? "paused" : writeError ? "write-error" : backlog ? "backlog" : recoveryWarning ? "recovery" : "";
+      const pauseMessage = writeError
+        ? `${writeError}；已暂停接收，请检查磁盘空间和写入权限后安全重连`
+        : pendingBytes
+          ? "同步缓存积压过高，已暂停接收，请等待落盘后安全重连"
+          : "同步缓存写入已恢复，请安全重连";
       const warning = receivingPaused
-        ? `${writeError ? `${writeError}；已暂停接收，请检查磁盘空间和写入权限后重连` : "同步数据突发，缓存写入暂时跟不上；已暂停接收，请等待待写记录落盘后重连"}${pendingBytes ? `；约 ${formatBytes(pendingBytes)} 尚未落盘，请勿退出` : ""}`
+        ? `${pauseMessage}${pendingBytes ? `；约 ${formatBytes(pendingBytes)} 尚未落盘，请勿退出` : ""}`
         : writeError || (backlog
-          ? `同步缓存积压：${formatBytes(diskBytes)}，${files.size} 个批次等待本地保存确认。未确认的数据不会自动删除`
+          ? `同步缓存积压：${formatBytes(diskBytes + pendingBytes)}，正在继续写入和保存同步记录`
           : recoveryWarning);
       return { pendingBytes, diskBytes, files: files.size, writeError, receivingPaused, blocked: Boolean(receivingPaused || writeError || backlog), warningCode, warning };
     },
@@ -133,7 +140,7 @@ export async function createEventSpool(directory, key, { warningBytes = 256 * 10
       if (event.type === "presence.update") return;
       const json=JSON.stringify(event), bytes=Buffer.byteLength(json);
       pending.push({seq:event.seq,json,bytes});pendingBytes+=bytes;
-      if(writeError||pendingBytes>32*1024*1024)pauseReceiving();
+      if (writeError || pendingBytes >= PENDING_PAUSE_BYTES) pauseReceiving();
       if(pendingBytes>=BATCH_BYTES)void drain().catch(()=>{});
       else queueMicrotask(()=>{void drain().catch(()=>{});});
     },

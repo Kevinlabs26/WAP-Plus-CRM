@@ -3,14 +3,15 @@ import { openJoinedGroup } from "../src/components/chat/openJoinedGroup.ts";
 
 let events = [];
 let opened = "";
-const ok = openJoinedGroup({
+const ok = await openJoinedGroup({
   accountId: "wa-1",
   groupJid: "123@g.us",
   group: { jid: "123@g.us", subject: "测试群", participantCount: 8 },
-  ingest: (next) => {
+  ingest: async (next) => {
+    await Promise.resolve();
     events = next;
   },
-  findContactId: () => "group-contact",
+  findContactId: () => events.length ? "group-contact" : undefined,
   openContact: (id) => {
     opened = id;
   },

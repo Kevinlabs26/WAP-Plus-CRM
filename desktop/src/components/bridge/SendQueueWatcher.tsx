@@ -125,10 +125,10 @@ export function SendQueueWatcher() {
       if (msg.systemKind === "ai_auto_reply"||proactive) {
         let verified = false;
         let verificationError = proactive ? "主动联系的规则、轮次或聊天内容已变化，请重新生成" : inspectAutoReplyContext(state,msg).error;
-        if(!proactive&&!verificationError)verificationError=getAutoReplySendError(settings,state.messages,msg,msg.aiReplyInboundId)||"";
-        if(!proactive&&msg.aiAutoFollowUpStep&&!canSendAiAutoFollowUp(settings,state.messages,msg))verificationError ||= "自动跟进已取消或当前聊天状态已变化";
+        if(!proactive&&!verificationError)verificationError=getAutoReplySendError(settings,state.messages,msg,msg.aiReplyInboundId,state)||"";
+        if(!proactive&&msg.aiAutoFollowUpStep&&!canSendAiAutoFollowUp(settings,state.messages,msg,state))verificationError ||= "自动跟进已取消或当前聊天状态已变化";
         if(!msg.aiReplyContextHash)verificationError="此消息缺少生成校验记录，不能重试旧回复，请重新生成";
-        if (aiContextKey && msg.aiReplyContextHash && (proactive||canSendAutoReply(settings, state.messages, msg,msg.aiReplyInboundId)&&canSendAiAutoFollowUp(settings,state.messages,msg))) {
+        if (aiContextKey && msg.aiReplyContextHash && (proactive||canSendAutoReply(settings, state.messages, msg,msg.aiReplyInboundId,state)&&canSendAiAutoFollowUp(settings,state.messages,msg,state))) {
           try { verified = await hashAiReplyContext(aiContextKey) === msg.aiReplyContextHash; }
           catch { verificationError="本机无法执行摘要校验，请重启应用后重新生成"; }
         }
@@ -273,9 +273,9 @@ export function SendQueueWatcher() {
                   message.deviceId === scheduledDeviceId && latest.bridge.connected && latest.bridge.deviceId === scheduledDeviceId)) &&
                 (!proactive||currentOutreachContext(latest,message)===aiContextKey) &&
                 (msg.systemKind !== "ai_auto_reply" || (currentAutoReplyContext(latest, message) === aiContextKey &&
-                  canSendAutoReply(latest.settings, latest.messages, message,message.aiReplyInboundId) &&
+                  canSendAutoReply(latest.settings, latest.messages, message,message.aiReplyInboundId,latest) &&
                   message.aiReplyImageAssetId === msg.aiReplyImageAssetId &&
-                  canSendAiAutoFollowUp(latest.settings, latest.messages, message)));
+                  canSendAiAutoFollowUp(latest.settings, latest.messages, message,latest)));
             },
             rateLimitEnabled: settings.rateLimitEnabled !== false,
             rateLimits: {

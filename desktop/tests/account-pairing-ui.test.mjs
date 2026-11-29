@@ -9,7 +9,7 @@ const mocks = {
   "react/jsx-runtime": `export const jsx = (type,props) => ({type,props}), jsxs = jsx, Fragment = 'fragment';`,
   "@/i18n": `export const useI18n = () => ({t:(key, params)=>params ? [key, ...Object.values(params)].join(" ") : key});`,
   "@/lib/bridge": `export const isTauri = () => true;`,
-  "@/lib/baileys": `export const baileysStatus = id => pairingHarness.statuses.get(id), baileysPairingCode = (...args) => pairingHarness.pair(...args); export const baileysLogout = () => {}, baileysRestart = () => {}, baileysSync = () => {}, baileysUpdateProfile = () => {};`,
+  "@/lib/baileys": `export const baileysStatus = id => pairingHarness.statuses.get(id), baileysPairingCode = (...args) => pairingHarness.pair(...args); export const baileysLogout = () => {}, baileysRestart = (...args) => pairingHarness.restart(...args), baileysSync = () => {}, baileysUpdateProfile = () => {};`,
   "@/store/appStore": `export const useAppStore = selector => selector(pairingHarness.store); useAppStore.getState = () => pairingHarness.store;`,
   "@/components/ui/primitives": `export const Button = 'button', Input = 'input', SectionLabel = 'section-label';`,
   "@/components/ui/Avatar": `export const Avatar = 'avatar';`,
@@ -62,6 +62,7 @@ test("account cards offer pairing with and without a QR code and keep requests i
     ["wa-a", { connection: "qr", qrDataUrl: "data:image/png;base64,QR" }],
     ["wa-b", { connection: "starting" }],
     ["wa-c", { connection: "connected" }],
+    ["wa-d", { connection: "error", syncStorage: { receivingPaused: true } }],
   ]);
   globalThis.window = { setInterval: () => 1, clearInterval() {} };
   globalThis.document = { hidden: false };
@@ -70,8 +71,9 @@ test("account cards offer pairing with and without a QR code and keep requests i
     let cursor = 0;
     const slots = [];
     globalThis.pairingHarness = {
-      store: { settings: { liveBaileysAccountId: "another-slot", waAccounts: [] } }, statuses,
+      store: { settings: { liveBaileysAccountId: "another-slot", waAccounts: [] }, pushToast() {} }, statuses,
       async pair(phone, id) { calls.push([phone, id]); return { code: `CODE${index}` }; },
+      async restart(...args) { calls.push(args); },
       state(initial) {
         const key = cursor++;
         if (!(key in slots)) slots[key] = initial;
@@ -80,12 +82,22 @@ test("account cards offer pairing with and without a QR code and keep requests i
       ref(initial) { return slots[cursor++] ??= { current: initial }; },
       effect(effect) { if (!slots[cursor++]) { slots[cursor - 1] = true; effect(); } },
     };
-    const render = () => { cursor = 0; return nodes(BaileysConnectCard({ variant: "embedded", accountId })); };
+    const render = (variant = "embedded") => { cursor = 0; return nodes(BaileysConnectCard({ variant, accountId })); };
     render();
     await settle();
     const tree = render();
     const input = tree.find(node => node.type === "input" && node.props.type === "tel");
     if (accountId === "wa-c") { assert.equal(input, undefined); continue; }
+    if (accountId === "wa-d") {
+      assert.equal(input, undefined);
+      assert.ok(tree.some(node => node.props.children === "baileysConnect.safeReconnect"));
+      assert.ok(!tree.some(node => node.props.children === "baileysConnect.getQr"));
+      const card = render("full");
+      assert.ok(!card.some(node => node.props.children === "baileysConnect.getNewQr"));
+      card.find(node => node.props.children === "baileysConnect.safeReconnectKeepLogin").props.onClick();
+      await settle();
+      continue;
+    }
     assert.ok(input);
     assert.equal(tree.some(node => node.type === "img"), accountId === "wa-a");
     input.props.onChange({ target: { value: `+1 202 555 010${index}` } });
@@ -97,5 +109,5 @@ test("account cards offer pairing with and without a QR code and keep requests i
     assert.ok(result.some(node => node.props.children === `CODE${index}`));
     assert.ok(result.some(node => node.props.children === "baileysConnect.pairingInstructions"));
   }
-  assert.deepEqual(calls, [["+1 202 555 0100", "wa-a"], ["+1 202 555 0101", "wa-b"]]);
+  assert.deepEqual(calls, [["+1 202 555 0100", "wa-a"], ["+1 202 555 0101", "wa-b"], [false, "wa-d"]]);
 });

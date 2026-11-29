@@ -16,7 +16,7 @@ export function createActionMixins({ set, get }: SliceContext) {
   const resolveStage = (stage: string | undefined) => resolveActiveSalesStage(stage, get().settings.salesStageOrder);
   const chatFolderActions = createChatFolderActions({
     getSettings: () => get().settings,
-    updateSettings: (patch) => get().updateSettings(patch),
+    updateSettings: (patch, options) => get().updateSettings(patch, options),
     pushToast: (message, tone) => get().pushToast(message, tone),
   });
   const followUpActions = createFollowUpActions({

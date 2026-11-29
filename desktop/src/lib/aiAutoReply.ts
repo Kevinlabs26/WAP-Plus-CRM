@@ -1,5 +1,5 @@
 import { autoReplyDelayRange } from "./autoReplyDelay";
-import { resolveAutoReplyScope } from "./autoReplyScope";
+import { resolveAutoReplyScope, type AutoReplyChats } from "./autoReplyScope";
 import { leadCandidatesForChats } from "./leadInbox";
 import type { ChannelId } from "@/channels";
 import type { ChatPreview, Contact, Message } from "@/types/crm";
@@ -87,7 +87,7 @@ function canScheduleAutoReply(message: Message,ignorePause=false): boolean {
     const candidates=leadCandidatesForChats(state.chats,new Map(state.contacts.map(item=>[item.id,item])),state.messagesByChatId,{...inbox,enabled:true},chat.accountId||contact?.accountId||chat.phoneId||state.settings.liveBaileysAccountId||state.settings.activeAccountId||"wa-default");
     if(candidates.has(chat.id))state.updateSettings({leadInbox:{...inbox,collectedChatIds:[...new Set([...inbox.collectedChatIds,chat.id])].slice(-20_000)}});
   }
-  return resolveAutoReplyScope(ignorePause?{...state.settings,aiAutoReplyPaused:false,aiAutoReplyDisabled:false}:state.settings,message.chatId,isGroup).mode==="auto";
+  return resolveAutoReplyScope(ignorePause?{...state.settings,aiAutoReplyPaused:false,aiAutoReplyDisabled:false}:state.settings,message.chatId,isGroup,state).mode==="auto";
 }
 
 function markAutoReplyReceived(message: Message): Message {
@@ -201,10 +201,10 @@ export async function retryAutoReplyTask(chatId:string,inboundId?:string,message
   if(messageId&&(!message||message.deliveryUncertain||message.deliveryStatus!=="failed"))return false;
   if(message&&!regenerate){
     const key=currentAutoReplyContext(state,message);
-    if(!key||!message.aiReplyContextHash||!canSendAutoReply(state.settings,state.messages,message,message.aiReplyInboundId))return false;
+    if(!key||!message.aiReplyContextHash||!canSendAutoReply(state.settings,state.messages,message,message.aiReplyInboundId,state))return false;
     if(await hashAiReplyContext(key)!==message.aiReplyContextHash)return false;
     const fresh=useAppStore.getState(),current=fresh.messages.find(item=>item.id===message.id);
-    if(!current||current.deliveryStatus!=="failed"||current.deliveryUncertain||currentAutoReplyContext(fresh,current)!==key||!canSendAutoReply(fresh.settings,fresh.messages,current,current.aiReplyInboundId))return false;
+    if(!current||current.deliveryStatus!=="failed"||current.deliveryUncertain||currentAutoReplyContext(fresh,current)!==key||!canSendAutoReply(fresh.settings,fresh.messages,current,current.aiReplyInboundId,fresh))return false;
     fresh.updateMessageDelivery(current.id,{deliveryStatus:"queued",retryCount:0,nextAttemptAt:new Date().toISOString(),lastError:undefined});
     return true;
   }
@@ -281,7 +281,7 @@ export async function autoReplyInbound(m: Message): Promise<void> {
       const next = pendingByChat.get(m.chatId)!;
       pendingByChat.delete(m.chatId);
       if(useAppStore.getState().settings.aiAutoReplyPaused){holdPausedReply(next);break;}
-      const settings = useAppStore.getState().settings;
+      const queueState = useAppStore.getState(); const settings = queueState.settings;
       const recovery = retries.get(m.chatId);
       if (settings.aiProvider !== "muse" && recovery?.id === next.id && Date.now() - recovery.startedAt >= 5 * 60_000) {
         retries.delete(m.chatId);
@@ -291,7 +291,7 @@ export async function autoReplyInbound(m: Message): Promise<void> {
       }
       const wait = (lastReplyAt.get(m.chatId) || 0) +
         Math.max(5000, Number(settings.aiAutoReplyIntervalMs) || 30000) - Date.now();
-      if (resolveAutoReplyScope(settings, next.chatId, next.isGroup).mode === "auto" && wait > 0) {
+      if (resolveAutoReplyScope(settings, next.chatId, next.isGroup, queueState).mode === "auto" && wait > 0) {
         setAutoReplyRuntime(m.chatId,{phase:"waiting",inboundId:next.id,accountId:next.accountId,reason:"等待发送间隔",retryAt:Date.now()+wait});
         pendingByChat.set(m.chatId, next);
         cooldownTimers.set(m.chatId, setTimeout(() => autoReplyInbound(next), wait));
@@ -347,7 +347,7 @@ async function autoReplyInboundOnce(m: Message, signal: AbortSignal): Promise<"r
   const chat = state.chats.find((c) => c.id === m.chatId);
   const contact = state.contacts.find((c) => c.id === (m.contactId || chat?.contactId));
   const isGroup = isGroupMessage(m, chat, contact);
-  const scope = resolveAutoReplyScope(settings, m.chatId, isGroup);
+  const scope = resolveAutoReplyScope(settings, m.chatId, isGroup, state);
   if (scope.mode !== "auto") {
     if (m.contactId) {
       const detail = scope.source === "folder"
@@ -486,7 +486,7 @@ async function autoReplyInboundOnce(m: Message, signal: AbortSignal): Promise<"r
   state = useAppStore.getState();
   conversation = state.messagesByChatId?.[m.chatId] || state.messages.filter(x => x.chatId === m.chatId).sort((a, b) => a.sentAt.localeCompare(b.sentAt));
   m = { ...(conversation.find(x => x.id === m.id) || m), aiAutoReplyReceivedAt: autoReplyReceivedAt };
-  if (resolveAutoReplyScope(state.settings, m.chatId, isGroup).mode !== "auto") return;
+  if (resolveAutoReplyScope(state.settings, m.chatId, isGroup, state).mode !== "auto") return;
   const pendingVoiceIds = new Set(unansweredVoices.map(x => x.id));
   const decision = conversation.filter(x => x.id === m.id || pendingVoiceIds.has(x.id))
     .map(inbound => evaluateAutoReplyDecision(conversation, inbound, Date.now(), policy)).find(item => !item.allow)
@@ -569,7 +569,7 @@ async function autoReplyInboundOnce(m: Message, signal: AbortSignal): Promise<"r
   const freshContact = fresh.contacts.find((x) => x.id === contact.id);
   const freshChat = fresh.chats.find((x) => x.id === chat.id);
   const originalIds = new Set(conversation.map((x) => x.id));
-  if (resolveAutoReplyScope(fresh.settings, m.chatId, isGroup).mode !== "auto" ||
+  if (resolveAutoReplyScope(fresh.settings, m.chatId, isGroup, fresh).mode !== "auto" ||
       pendingByChat.has(m.chatId) || latestInbound?.id !== m.id ||
       !freshContact || !freshChat || freshChat.localOnly ||
       getSuggestionContextKey(freshContact, freshThread, fresh.settings, accountId, { auto: true, groupReplyDecision: isGroup }) !== contextKey ||
@@ -643,7 +643,7 @@ export async function sendAutoReplyText(opts: {
 }): Promise<boolean> {
   let state = useAppStore.getState();
   const isGroup = !!(opts.chat?.isGroup || opts.contact.isGroup || opts.contact.channelAddress?.endsWith("@g.us"));
-  if (!opts.chat || resolveAutoReplyScope(state.settings, opts.chat.id, isGroup).mode !== "auto" || isGroup && opts.channelId !== "baileys") return false;
+  if (!opts.chat || resolveAutoReplyScope(state.settings, opts.chat.id, isGroup, state).mode !== "auto" || isGroup && opts.channelId !== "baileys") return false;
   const isBaileys = opts.channelId === "baileys";
   const recipient = resolveSendTarget({
     phone: opts.contact.phone,
@@ -667,7 +667,7 @@ export async function sendAutoReplyText(opts: {
   const aiReplyContextHash = await hashAiReplyContext(contextKey);
   if (opts.validUntil && Date.now() >= opts.validUntil) return false;
   state = useAppStore.getState();
-  if (resolveAutoReplyScope(state.settings, opts.chat.id, isGroup).mode !== "auto" || currentAutoReplyContext(state, pendingContext) !== contextKey) return false;
+  if (resolveAutoReplyScope(state.settings, opts.chat.id, isGroup, state).mode !== "auto" || currentAutoReplyContext(state, pendingContext) !== contextKey) return false;
 
   const aiReplyReceivedAt = !opts.followUpStep && typeof opts.replyReceivedAt === "number" && Number.isFinite(opts.replyReceivedAt)
     ? opts.replyReceivedAt : undefined;
@@ -713,8 +713,8 @@ export async function sendAutoReplyText(opts: {
         latest.chats.some((item) => item.id === message.chatId && !item.localOnly) &&
         latest.contacts.some((item) => item.id === message.contactId) &&
         currentAutoReplyContext(latest, message) === contextKey &&
-        canSendAutoReply(latest.settings, latest.messages, message, opts.inboundId) &&
-        canSendAiAutoFollowUp(latest.settings, latest.messages, message);
+        canSendAutoReply(latest.settings, latest.messages, message, opts.inboundId, latest) &&
+        canSendAiAutoFollowUp(latest.settings, latest.messages, message, latest);
     },
     text: opts.text,
     recipient,
@@ -765,7 +765,7 @@ function followUpRoot(message: Message): string | undefined {
   return message.aiAutoFollowUpRootId || message.aiReplyInboundId || undefined;
 }
 
-function activeFollowUpContext(settings: AutoFollowUpSettings, messages: readonly Message[], message: Message): boolean {
+function activeFollowUpContext(settings: AutoFollowUpSettings, messages: readonly Message[], message: Message, state?: AutoReplyChats): boolean {
   const step = message.aiAutoFollowUpStep || 0;
   if (step === 0) return true;
   const rootId = followUpRoot(message);
@@ -783,13 +783,13 @@ function activeFollowUpContext(settings: AutoFollowUpSettings, messages: readonl
     deliveryAckRank(first?.deliveryStatus) > 0 && (first?.aiAutoFollowUpSentAt || 0) >= enabledAt &&
     latestInbound?.id === rootId &&
     !settings.aiAutoReplyPaused &&
-    resolveAutoReplyScope(settings, message.chatId).mode === "auto" &&
+    resolveAutoReplyScope(settings, message.chatId, false, state).mode === "auto" &&
     !settings.aiTaskDismissedIds?.includes(`runtime:${message.chatId}:${rootId}`) &&
     !chain.some(item => item.aiAutoFollowUpCancelled);
 }
 
-export function canSendAiAutoFollowUp(settings: AutoFollowUpSettings, messages: readonly Message[], message: Message): boolean {
-  return activeFollowUpContext(settings, messages, message);
+export function canSendAiAutoFollowUp(settings: AutoFollowUpSettings, messages: readonly Message[], message: Message, state?: AutoReplyChats): boolean {
+  return activeFollowUpContext(settings, messages, message, state);
 }
 
 export function getPendingAiAutoFollowUps(): PendingAiAutoFollowUp[] {
@@ -810,12 +810,12 @@ export function getPendingAiAutoFollowUps(): PendingAiAutoFollowUp[] {
     const last = [...thread].sort((a, b) => a.sentAt.localeCompare(b.sentAt)).at(-1);
     if (!rootId || latest.id !== last?.id || latest.systemKind !== "ai_auto_reply" || latest.direction !== "out" ||
         deliveryAckRank(latest.deliveryStatus) === 0 || !latest.aiAutoFollowUpSentAt ||
-        resolveAutoReplyScope(settings, latest.chatId).mode !== "auto") continue;
+        resolveAutoReplyScope(settings, latest.chatId, false, state).mode !== "auto") continue;
     const step = (latest.aiAutoFollowUpStep || 0) + 1;
     const delay = settings.aiAutoFollowUpDelaysMinutes[step - 1];
     const dueAt = latest.aiAutoFollowUpSentAt + delay * 60_000;
     const message = { ...latest, aiAutoFollowUpRootId: rootId, aiAutoFollowUpStep: step };
-    if (delay > 0 && activeFollowUpContext(settings, thread, message)) {
+    if (delay > 0 && activeFollowUpContext(settings, thread, message, state)) {
       tasks.push({ chatId: latest.chatId, accountId: latest.accountId, inboundId: rootId, step, dueAt, message: latest });
     }
   }
@@ -839,19 +839,23 @@ export function stopAiAutoFollowUps(): void {
   retainMessageChats("ai-auto-follow-up", []);
 }
 
-export function cancelInactiveAiAutoFollowUps(): void {
+export function cancelInactiveAiAutoFollowUps(affectedChatIds?: ReadonlySet<string>): void {
+  if (affectedChatIds?.size === 0) return;
   const state = useAppStore.getState();
   const roots = new Map<string, string>();
-  for (const message of state.messages) {
+  const messages = affectedChatIds && state.messagesByChatId
+    ? [...affectedChatIds].flatMap(chatId => state.messagesByChatId[chatId] || []) : state.messages;
+  for (const message of messages) {
+    if (affectedChatIds && !affectedChatIds.has(message.chatId)) continue;
     const rootId = followUpRoot(message);
     if (message.systemKind === "ai_auto_reply" && rootId && !message.aiAutoFollowUpCancelled) roots.set(`${message.chatId}\0${rootId}`, message.chatId);
   }
   for (const [key, chatId] of roots) {
-    if (!state.settings.aiAutoFollowUpEnabled || state.settings.aiAutoReplyPaused || resolveAutoReplyScope(state.settings, chatId).mode !== "auto") {
+    if (!state.settings.aiAutoFollowUpEnabled || state.settings.aiAutoReplyPaused || resolveAutoReplyScope(state.settings, chatId, false, state).mode !== "auto") {
       const rootId = key.slice(key.indexOf("\0") + 1);
       followUpInFlight.get(chatId)?.abort();
       followUpInFlight.delete(chatId);
-      for (const message of state.messages) if (message.chatId === chatId && followUpRoot(message) === rootId && !message.aiAutoFollowUpCancelled) {
+      for (const message of messages) if (message.chatId === chatId && followUpRoot(message) === rootId && !message.aiAutoFollowUpCancelled) {
         state.patchMessage(message.id, { aiAutoFollowUpCancelled: true });
       }
     }
@@ -872,7 +876,7 @@ export async function tickAiAutoFollowUps(): Promise<void> {
     const chat = current.chats.find(item => item.id === task.chatId);
     const contact = chat && current.contacts.find(item => item.id === chat.contactId);
     const accountId = source?.accountId || chat?.accountId || contact?.accountId || current.settings.liveBaileysAccountId || current.settings.activeAccountId;
-    if (!source || !chat || !contact || !accountId || !hasRealAiKey(current.settings) || !activeFollowUpContext(current.settings, thread, { ...source, aiAutoFollowUpStep: task.step })) continue;
+    if (!source || !chat || !contact || !accountId || !hasRealAiKey(current.settings) || !activeFollowUpContext(current.settings, thread, { ...source, aiAutoFollowUpStep: task.step }, current)) continue;
     const pendingContext = { id: "", chatId: chat.id, contactId: contact.id, accountId,
       channelId: current.settings.sendChannel, aiAutoFollowUpStep: task.step };
     const contextKey = currentAutoReplyContext(current, pendingContext);
@@ -896,7 +900,7 @@ export async function tickAiAutoFollowUps(): Promise<void> {
       const freshContact = fresh.contacts.find(item => item.id === contact.id);
       const freshChat = fresh.chats.find(item => item.id === chat.id);
       const reply = result.suggestions[0]?.text?.trim();
-      if (!freshSource || !activeFollowUpContext(fresh.settings, freshThread, { ...freshSource, aiAutoFollowUpStep: task.step })) continue;
+      if (!freshSource || !activeFollowUpContext(fresh.settings, freshThread, { ...freshSource, aiAutoFollowUpStep: task.step }, fresh)) continue;
       if (result.fallback || !reply) {
         fresh.patchMessage(source.id, {
           lastError: result.error || "AI 没有生成有效的跟进内容",

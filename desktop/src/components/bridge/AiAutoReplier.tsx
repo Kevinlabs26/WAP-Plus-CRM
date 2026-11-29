@@ -7,6 +7,7 @@ import { latestMessagesPerChat } from "@/lib/aiSafety";
 import { tickAiOutreach, stopAiOutreach, noteOutreachOptOut } from "@/lib/aiOutreach";
 import { isAppLockActive } from "@/lib/appLockRuntime";
 import { createAutoReplyBacklogScheduler } from "@/lib/aiAutoReplyBacklog";
+import { affectedAutoReplyChatIds } from "@/lib/autoReplyScope";
 import { retainMessageChats } from "@/store/messageMemory";
 
 /**
@@ -39,24 +40,21 @@ export function AiAutoReplier() {
       if(state.settings.aiAutoReplyPaused!==previous.settings.aiAutoReplyPaused||state.settings.aiAutoReplyDisabled!==previous.settings.aiAutoReplyDisabled)refreshAutoReplyPause();
       if (state.settings.aiAutoReplyPolicy !== previous.settings.aiAutoReplyPolicy ||
           state.settings.aiAutoReplyPolicyByAccountId !== previous.settings.aiAutoReplyPolicyByAccountId) refreshManualTakeovers();
-      if (state.settings.aiAutoFollowUpEnabled !== previous.settings.aiAutoFollowUpEnabled ||
-          state.settings.aiAutoReplyPaused !== previous.settings.aiAutoReplyPaused ||
+      const replyScopeChanged = state.settings.aiAutoReplyPaused !== previous.settings.aiAutoReplyPaused ||
           state.settings.aiAutoReplyDisabled !== previous.settings.aiAutoReplyDisabled ||
           state.settings.aiReplyMode !== previous.settings.aiReplyMode ||
           state.settings.aiAutoReplyModeByChatId !== previous.settings.aiAutoReplyModeByChatId ||
           state.settings.aiAutoReplyManualChatIds !== previous.settings.aiAutoReplyManualChatIds ||
           state.settings.chatFolders !== previous.settings.chatFolders ||
           state.settings.chatFolderClones !== previous.settings.chatFolderClones ||
-          state.settings.leadInbox !== previous.settings.leadInbox) cancelInactiveAiAutoFollowUps();
-      if (state.hydrated && previous.hydrated && (
-          state.settings.aiAutoReplyPaused !== previous.settings.aiAutoReplyPaused ||
-          state.settings.aiAutoReplyDisabled !== previous.settings.aiAutoReplyDisabled ||
-          state.settings.aiReplyMode !== previous.settings.aiReplyMode ||
-          state.settings.aiAutoReplyModeByChatId !== previous.settings.aiAutoReplyModeByChatId ||
-          state.settings.aiAutoReplyManualChatIds !== previous.settings.aiAutoReplyManualChatIds ||
-          state.settings.chatFolders !== previous.settings.chatFolders ||
-          state.settings.chatFolderClones !== previous.settings.chatFolderClones ||
-          state.settings.leadInbox !== previous.settings.leadInbox)) void backlog.schedule(previous.settings);
+          state.settings.leadInbox !== previous.settings.leadInbox;
+      const affected = replyScopeChanged && state.hydrated && previous.hydrated
+        ? affectedAutoReplyChatIds(state, previous) : undefined;
+      if (state.settings.aiAutoFollowUpEnabled !== previous.settings.aiAutoFollowUpEnabled) cancelInactiveAiAutoFollowUps();
+      else if (replyScopeChanged) cancelInactiveAiAutoFollowUps(affected);
+      if (state.hydrated && previous.hydrated && replyScopeChanged && affected?.size !== 0) {
+        void backlog.schedule(previous.settings, affected, previous);
+      }
     });
     return () => { backlog.stop();retainMessageChats("ai-auto-reply", []);window.clearInterval(timer);stopAiOutreach();stopAiAutoFollowUps();unsubscribeRecords();unsubscribeSettings();unsubscribe(); stopAutoReplies(); };
   }, []);

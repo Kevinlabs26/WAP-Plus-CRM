@@ -29,7 +29,7 @@ import {
 } from "./messageSyncIndex";
 import { createChatIdLookup } from "./contactIndex";
 import { earliestConversationMessage, isConversationOutgoing } from "@/lib/leadInbox";
-import { latestSuccessfulOutgoing } from "@/lib/chatActivity";
+import { latestSuccessfulOutgoing, withOutgoingChatHistory } from "@/lib/chatActivity";
 import { messageOrderTime } from "./messageOrdering";
 
 let cachedMessageSyncIndex: MessageSyncIndex<Message> | null = null;
@@ -424,25 +424,22 @@ export function applyMessagesSync(opts: {
             deviceId: prev.deviceId || deviceId,
           };
           indexSyncedMessage(syncIndex, messages[localIdx]!, localIdx, prev);
-          const chatIndex = findChatIdx(keepChatId);
+          const chatIndex = chatLookup.idx(chats, keepChatId);
           if (chatIndex >= 0) {
             const prevChat = chats[chatIndex];
-            const lastSuccessfulOutgoing=latestSuccessfulOutgoing(prevChat.lastSuccessfulOutgoing,messages[localIdx]!);
-            const firstConversationMessage = earliestConversationMessage(prevChat.firstConversationMessage, messages[localIdx]!);
-            if(lastSuccessfulOutgoing!==prevChat.lastSuccessfulOutgoing || firstConversationMessage !== prevChat.firstConversationMessage)chats[chatIndex]={...prevChat,lastSuccessfulOutgoing,firstConversationMessage};
-            if (prevChat.replyPendingSince && messageOrderTime(messages[localIdx]!) >= prevChat.replyPendingSince) {
-              chats[chatIndex] = { ...chats[chatIndex], replyPendingSince: "" };
-            }
-            if (!prevChat.hasMessageHistory && mediaType !== "system" && !systemKind) {
-              chats[chatIndex] = { ...chats[chatIndex], hasMessageHistory: true };
-            }
-            if (!prevChat.updatedAt || reconciledSentAt >= prevChat.updatedAt) {
-              chats[chatIndex] = {
-                ...chats[chatIndex],
-                lastMessage: body,
-                updatedAt: reconciledSentAt,
-                unread: 0,
-              };
+            chats[chatIndex] = withOutgoingChatHistory(prevChat, messages[localIdx]!);
+            if (findChatIdx(keepChatId) >= 0) {
+              if (prevChat.replyPendingSince && messageOrderTime(messages[localIdx]!) >= prevChat.replyPendingSince) {
+                chats[chatIndex] = { ...chats[chatIndex], replyPendingSince: "" };
+              }
+              if (!prevChat.updatedAt || reconciledSentAt >= prevChat.updatedAt) {
+                chats[chatIndex] = {
+                  ...chats[chatIndex],
+                  lastMessage: body,
+                  updatedAt: reconciledSentAt,
+                  unread: 0,
+                };
+              }
             }
           }
           if (keepContactId) {

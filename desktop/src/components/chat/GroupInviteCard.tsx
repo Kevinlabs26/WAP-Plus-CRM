@@ -87,14 +87,11 @@ export function GroupInviteCard({
           store.settings.liveBaileysAccountId ||
           store.settings.activeAccountId ||
           "wa-default";
-        let opened = openJoinedGroup({
+        let opened = await openJoinedGroup({
           accountId: owner,
           groupJid: res.groupJid,
           group: res.group || info || undefined,
-          ingest: (events) =>
-            store.ingestBridgeEvents(
-              events as Parameters<typeof store.ingestBridgeEvents>[0]
-            ),
+          ingest: store.ingestBridgeEvents,
           findContactId: (groupJid, accountId) =>
             useAppStore
               .getState()

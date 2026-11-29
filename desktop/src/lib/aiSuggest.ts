@@ -7,6 +7,7 @@ import { prepareMuseAccountPlaybook, selectTargetMuseAccount } from "./museAccou
 import type { Contact, Message } from "@/types/crm";
 import type { AppSettings } from "@/store/appStore";
 import { geminiGenerate } from "./gemini.ts";
+import { VERTEX_DEFAULT_MODEL } from "./vertexAi.ts";
 import { geminiCredentials, getOpenAiCompatibleConfig, hasAiCredentials, chatCompletionOptions } from "./aiProviders.ts";
 import { ingestString } from "../store/bridgeIngestHelpers.ts";
 import { resolveAiReplyProfile } from "./aiPromptScope.ts";
@@ -1083,14 +1084,19 @@ async function geminiSuggest(
   count?: 1 | 3
 ): Promise<SuggestResult[]> {
   let published = 0;
+  const model = settings.aiModel.trim() || (settings.aiProvider === "vertex" ? VERTEX_DEFAULT_MODEL : undefined);
+  const isGemini35Flash = model === "gemini-3.5-flash";
+  const replyTokens = auto || replyTo || count === 1 ? SINGLE_REPLY_TOKENS : MULTI_REPLY_TOKENS;
   const content = await geminiGenerate({
     ...geminiCredentials(settings),
-    model: settings.aiModel.trim() || undefined,
+    model,
     system: buildSystemPrompt(contact, settings, auto, replyTo, count),
     user: buildUserPrompt(contact, messages, auto, replyTo, buildAiTimeContext(contact, settings), {count,outreach,compact:settings.aiContextMode === "compact"}),
     temperature: auto ? 0.3 : 0.7,
     json: true,
-    maxOutputTokens: auto || replyTo || count === 1 ? SINGLE_REPLY_TOKENS : MULTI_REPLY_TOKENS,
+    // Leave room for both thinking and the completed JSON reply.
+    maxOutputTokens: isGemini35Flash ? 4096 : replyTokens,
+    thinkingLevel: isGemini35Flash ? "LOW" : undefined,
     signal,
     onText: onProgress ? raw => {
       const suggestions = completedSuggestions(raw, "Gemini", auto || replyTo ? 1 : count || 3);

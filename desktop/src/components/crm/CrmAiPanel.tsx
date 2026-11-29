@@ -35,7 +35,6 @@ import { GoogleSheetInfo } from "./GoogleSheetInfo";
 import { ContactLocalTime } from "./ContactLocalTime";
 import { Button, SectionLabel } from "@/components/ui/primitives";
 import { ContactTagsNotesEditor } from "./ContactTagsNotesEditor";
-import { PersonMultiAccountPanel } from "./PersonMultiAccountPanel";
 import { CommonGroupsPanel } from "./CommonGroupsPanel";
 import { WhatsAppLabelMenu } from "@/components/chat/WhatsAppLabelMenu";
 import { workflowForStage } from "@/lib/contactWorkflow";
@@ -87,9 +86,6 @@ export function CrmAiPanel() {
   const phones = useAppStore((state) => state.phones);
   const toggleQuickReplyPin = useAppStore(state => state.toggleQuickReplyPin);
   const recordQuickReplyUsage = useAppStore(state => state.recordQuickReplyUsage);
-  const openContactWorkspace = useAppStore(
-    (state) => state.openContactWorkspace
-  );
   const setSelectedChat = useAppStore((state) => state.setSelectedChat);
   const aiSuggestions = useAppStore((state) => state.aiSuggestions);
   const settings = useAppStore((state) => state.settings);
@@ -120,7 +116,6 @@ export function CrmAiPanel() {
   const [tagsOpen, setTagsOpen] = useState(false);
   const [mediaLibraryTab, setMediaLibraryTab] = useState<"images" | "clips">("images");
   const [sheetInfoOpen, setSheetInfoOpen] = useState(false);
-  const [moreDetailsOpen, setMoreDetailsOpen] = useState(false);
   const [followSchedulerOpen, setFollowSchedulerOpen] = useState(false);
   const [followDate, setFollowDate] = useState("");
   const [followTime, setFollowTime] = useState("10:00");
@@ -248,7 +243,7 @@ export function CrmAiPanel() {
     ? baileysUi.labelsByAccountId[labelAccountId] || []
     : [];
   const aiReady = hasRealAiKey(settings);
-  const replyScope = resolveAutoReplyScope(settings, selectedChatId || "");
+  const replyScope = resolveAutoReplyScope(settings, selectedChatId || "", false, {chats,contacts});
 
   const aiProfile = resolveAiReplyProfile(settings, aiAccountId, selectedChatId || undefined);
   const promptPlansEnabled = usesPromptPlans(settings.aiProvider);
@@ -853,38 +848,7 @@ export function CrmAiPanel() {
               )}
             </div>
 
-            <GoogleSheetInfo contact={contact} chatId={selectedChatId} expanded={sheetInfoOpen} onExpandedChange={setSheetInfoOpen} />
-
-            <details open={moreDetailsOpen} onToggle={event => setMoreDetailsOpen(event.currentTarget.open)} className="py-1">
-              <summary className="cursor-pointer py-1 text-xs text-zinc-500 hover:text-zinc-300">{t("crmPanel.moreDetails")}</summary>
-              <div className="mt-2 space-y-2">
-            <PersonMultiAccountPanel
-              variant="card"
-              seed={contact}
-              contacts={contacts}
-              chats={chats}
-              selectedContactId={selectedContactId}
-              selectedChatId={selectedChatId}
-              focusAccountId={
-                threadAccountId ||
-                contact?.accountId ||
-                settings.liveBaileysAccountId ||
-                settings.activeAccountId
-              }
-              waAccounts={settings.waAccounts}
-              liveBaileysAccountId={settings.liveBaileysAccountId}
-              liveConnection={baileysUi.connection}
-              onOpenThread={(row) => {
-                const exists = chats.some((c) => c.id === row.chatId);
-                if (exists) {
-                  setSelectedChat(row.chatId, row.accountId);
-                } else {
-                  openContactWorkspace(row.contactId);
-                  const openedChatId = useAppStore.getState().selectedChatId;
-                  if (openedChatId) setSelectedChat(openedChatId, row.accountId);
-                }
-              }}
-            />
+            <GoogleSheetInfo contact={contact} chatId={selectedChatId} accountId={quickReplyAccountId} expanded={sheetInfoOpen} onExpandedChange={setSheetInfoOpen} />
 
             {!contact.isGroup && (
               <CommonGroupsPanel
@@ -918,9 +882,6 @@ export function CrmAiPanel() {
                 }}
               />
             )}
-
-              </div>
-            </details>
 
             <div className="border-t border-zinc-800/80 pt-2.5">
               <div className="mb-2 flex items-center justify-between gap-2">

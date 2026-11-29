@@ -69,6 +69,7 @@ function harness() {
   globalThis.panelBindings = {
     useAppStore: store, hasRealAiKey: () => true, useAutoReplyRuntime:selector=>selector(runtime),
     resolveWaSendAccountId, formatAccountDisplay, resolveMyLang, QuickReplyBrowser: "quick-browser", AiSuggestionCard: "suggestion-card", AiSuggestionReadingControl: "reading-control",
+    CommonGroupsPanel: "common-groups",
     resolveAutoReplyScope, resolveAiReplyProfile, createSuggestionCache, isManualSuggestionContext,
     getSuggestionContextKey: (...args) => { contextReads++; return getSuggestionContextKey(...args); },
     generateSuggestions: (...args) => new Promise(resolve => requests.push({ args, resolve })),
@@ -101,6 +102,21 @@ function harness() {
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const reply = text => ({ source: "custom", suggestions: [{ id: text, text }] });
+
+test("the customer panel shows common groups outside collapsible details", async () => {
+  const h = harness();
+  await h.mount();
+  const nodes = (tree, insideDetails = false) => Array.isArray(tree)
+    ? tree.flatMap(child => nodes(child, insideDetails))
+    : tree?.props ? [{ node: tree, insideDetails }, ...nodes(tree.props.children, insideDetails || tree.type === "details")] : [];
+  const groups = () => nodes(h.render()).filter(({ node }) => node.type === "common-groups");
+  assert.equal(groups().length, 1);
+  assert.equal(groups()[0].insideDetails, false);
+  assert.equal(groups()[0].node.props.contact.id, "a");
+  h.state.contacts[0] = { ...h.state.contacts[0], isGroup: true };
+  assert.equal(groups().length, 0, "group conversations do not show common groups");
+  h.unmount();
+});
 
 test('automatic mode starts compact, does no duplicate generation and expands when human attention is needed',async()=>{
  const h=harness();h.state.settings.aiReplyMode='auto';await h.mount();h.fireTimers();assert.equal(h.requests.length,0);

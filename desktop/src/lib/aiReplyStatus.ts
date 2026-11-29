@@ -1,16 +1,16 @@
 import type { SettingsShape } from "../store/settingsDefaults";
 import type { Message } from "../types/crm";
 import type { AutoReplyRuntime } from "./autoReplyRuntime";
-import { resolveAutoReplyScope } from "./autoReplyScope";
+import { resolveAutoReplyScope, type AutoReplyChats } from "./autoReplyScope";
 import { resolveAiReplyProfile } from "./aiPromptScope";
 import { hasRealAiKey } from "./aiSuggest";
 import { evaluateAutoReplyDecision, resolveAutoReplyPolicy } from "./aiSafety";
 
 type StatusKey = "paused"|"manual"|"offline"|"missingAi"|"invalidPrompt"|"queued"|"failed"|"uncertain"|"waitingReply"|"waiting"|"transcribing"|"generating"|"retry"|"human"|"outsideHours"|"takeover"|"ready"|"groupChannel";
-export function getChatAiStatus({settings,chatId,accountId,connected,thread,runtime,isGroup=false,now=Date.now()}:{
-  settings:SettingsShape;chatId:string;accountId?:string;connected:boolean;thread:readonly Message[];runtime?:AutoReplyRuntime;isGroup?:boolean;now?:number;
+export function getChatAiStatus({settings,chatId,accountId,connected,thread,runtime,isGroup=false,now=Date.now(),membership}:{
+  settings:SettingsShape;chatId:string;accountId?:string;connected:boolean;thread:readonly Message[];runtime?:AutoReplyRuntime;isGroup?:boolean;now?:number;membership?:AutoReplyChats;
 }):{key:StatusKey;reason?:string;retryAt?:number} {
-  const scope=resolveAutoReplyScope(settings,chatId,isGroup);
+  const scope=resolveAutoReplyScope(settings,chatId,isGroup,membership);
   if(scope.source==="paused")return {key:"paused"};
   if(isGroup&&settings.sendChannel!=="baileys")return {key:"groupChannel"};
   if(scope.mode!=="auto")return {key:"manual",reason:scope.folderName};

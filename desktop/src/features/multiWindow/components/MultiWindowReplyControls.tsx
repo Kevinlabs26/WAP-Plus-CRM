@@ -16,6 +16,8 @@ export function MultiWindowReplyControls({ chat, contact, messages, accountId, c
 }) {
   const { t } = useI18n();
   const settings = useAppStore(state => state.settings);
+  const chats = useAppStore(state => state.chats);
+  const contacts = useAppStore(state => state.contacts);
   const runtime = useAutoReplyRuntime(state => state.byChat[chat.id]);
   const bridgeConnected = useAppStore(state => state.bridge.connected);
   const [, refresh] = useState(0);
@@ -26,7 +28,7 @@ export function MultiWindowReplyControls({ chat, contact, messages, accountId, c
   }, []);
   const android = settings.sendChannel === "android_bridge";
   const channelConnected = android ? bridgeConnected : connected;
-  const { status, scope } = multiWindowReplyStatus(settings, chat, contact, messages, accountId, channelConnected, Date.now(), runtime);
+  const { status, scope } = multiWindowReplyStatus(settings, chat, contact, messages, accountId, channelConnected, Date.now(), runtime, { chats, contacts });
   const label = t(`multi.replyStatus.${status}`);
   const source = scope.source === "folder" ? t("autoReplyScope.folderSource", { name: scope.folderName || "" }) : t(`autoReplyScope.source.${scope.source}`);
   const isGroup = !!(chat.isGroup || contact?.isGroup);

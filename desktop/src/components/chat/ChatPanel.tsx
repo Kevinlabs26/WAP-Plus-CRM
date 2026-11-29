@@ -1787,12 +1787,9 @@ export function ChatPanel() {
           </div>
         </div>
 
-        {/* 多号同一客户：切换条 + 撞单提示 */}
+        {/* 同一联系人的发送账号切换 */}
         {!localOnlyChat && <PersonMultiAccountPanel
-          variant="banner"
           seed={activeContact}
-          contacts={contacts}
-          chats={chats}
           selectedContactId={selectedContactId}
           selectedChatId={selectedChatId}
           focusAccountId={chatAccountId}

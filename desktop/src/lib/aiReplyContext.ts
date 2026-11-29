@@ -27,7 +27,7 @@ export function inspectAutoReplyContext(
   const contact = state.contacts.find(item => item.id === reply.contactId);
   const chat = state.chats.find(item => item.id === reply.chatId);
   const isGroup = !!(chat?.isGroup || contact?.isGroup || contact?.channelAddress?.endsWith("@g.us"));
-  if (resolveAutoReplyScope(state.settings, reply.chatId, isGroup).mode !== "auto") return {key:null,error:"此会话已暂停自动回复或切换为人工模式"};
+  if (resolveAutoReplyScope(state.settings, reply.chatId, isGroup, state).mode !== "auto") return {key:null,error:"此会话已暂停自动回复或切换为人工模式"};
   const museAccountId = reply.aiReplyMuseAccountId;
   if (museAccountId && (!state.settings.musePrivacyByAccountId?.[museAccountId]?.trainingDisabledConfirmedAt ||
       state.settings.museAutoReplyAccountIds && !state.settings.museAutoReplyAccountIds.includes(museAccountId))) {

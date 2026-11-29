@@ -38,6 +38,15 @@ test('enabling a folder replies only to the newest unanswered inbound, including
   assert.equal(globalThis.backlog.scheduled.length,1,'unchanged auto mode must not replay the backlog');
 });
 
+test('a scoped folder update schedules only the affected chats even if other modes would qualify', async t => {
+  const {scheduler,state,inbound,manual}=setup(t);
+  state.chats.push({...state.chats[0],id:'unrelated',contactId:'other'});
+  state.messages.push({...inbound,id:'other-in',chatId:'unrelated',contactId:'other'});
+  state.settings={...state.settings,aiReplyMode:'auto'};
+  await scheduler.schedule(manual,new Set(['chat']));
+  assert.deepEqual(globalThis.backlog.scheduled.map(message=>message.id),['in']);
+});
+
 for(const kind of ['manual chat','manual parent','paused','handled','archived','group','local','stopped','manual reply','queued reply','uncertain reply','failed task','active task','foreign account'])test(`backlog skips ${kind}`,async t=>{
   const {scheduler,state,inbound,manual}=setup(t);
   if(kind==='manual chat')state.settings.aiAutoReplyModeByChatId={chat:'manual'};

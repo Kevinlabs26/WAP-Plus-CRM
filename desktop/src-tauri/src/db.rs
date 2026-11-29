@@ -418,13 +418,15 @@ pub(crate) fn migrate(conn: &Connection) -> Result<(), String> {
     let summary_exists: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'chat_history_summary')", [], |row| row.get(0)
     ).map_err(|e| e.to_string())?;
-    if schema_version < 7 || !summary_exists {
+    if schema_version < 9 || !summary_exists {
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         tx.execute_batch(CHAT_HISTORY_SUMMARY_SCHEMA).map_err(|e| e.to_string())?;
         tx.execute("INSERT OR IGNORE INTO chat_history_summary(chat_id) SELECT id FROM chats", [])
             .map_err(|e| e.to_string())?;
-        if schema_version < 7 {
-            tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '7')", [])
+        if schema_version < 9 {
+            tx.execute("UPDATE chat_history_summary SET dirty = 1 WHERE dirty = 0 AND has_outgoing = 0 AND latest IS NOT NULL", [])
+                .map_err(|e| e.to_string())?;
+            tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '9')", [])
                 .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
@@ -1585,14 +1587,16 @@ pub fn refresh_chat_history_batch(conn: &Connection) -> Result<bool, String> {
               FROM pending p LEFT JOIN messages m INDEXED BY idx_messages_history_facts ON m.chat_id = p.chat_id
             ), activity AS (
               SELECT *, owner != '' AND sender NOT IN ('', owner) AS foreign_owner,
+                     (kind = '' OR (kind IN ('broadcast_campaign', 'scheduled_plan') AND direction = 'out' AND uncertain = 0
+                        AND delivery IN ('sent', 'server', 'delivered', 'read', 'played'))) AS conversation,
                      chat_id != '' AND media != 'system' AND direction IN ('in', 'out')
                        AND (direction = 'in' OR delivery NOT IN ('pending', 'queued', 'failed')) AS eligible
               FROM evidence
             )
             INSERT OR REPLACE INTO chat_history_summary(chat_id, dirty, foreign_owner, has_outgoing, has_history, latest, first)
             SELECT chat_id, 0, MAX(foreign_owner),
-                   MAX(CASE WHEN eligible AND NOT foreign_owner AND kind = '' AND direction = 'out' THEN 1 ELSE 0 END),
-                   MAX(CASE WHEN eligible AND NOT foreign_owner AND kind = '' THEN 1 ELSE 0 END),
+                   MAX(CASE WHEN eligible AND NOT foreign_owner AND conversation AND direction = 'out' THEN 1 ELSE 0 END),
+                   MAX(CASE WHEN eligible AND NOT foreign_owner AND conversation THEN 1 ELSE 0 END),
                    MAX(CASE WHEN eligible AND direction = 'out' AND uncertain = 0
                              AND delivery IN ('sent', 'server', 'delivered', 'read', 'played')
                             THEN strftime('%Y-%m-%dT%H:%M:%fZ', sent_at) || '|' ||
@@ -3171,7 +3175,7 @@ mod tests {
         save_snapshot(&conn, &AppSnapshot {
             chats: vec![json!({"id":"a", "accountId":"wa-a"}), json!({"id":"b", "accountId":"wa-b"})],
             messages: vec![
-                json!({"id":"m", "chatId":"a", "accountId":"wa-a", "direction":"out", "deliveryStatus":"pending", "sentAt":"2026-11-01T10:00:00Z"}),
+                json!({"id":"m", "chatId":"a", "accountId":"wa-a", "direction":"out", "systemKind":"broadcast_campaign", "deliveryStatus":"pending", "sentAt":"2026-11-01T10:00:00Z"}),
                 json!({"id":"foreign", "chatId":"a", "accountId":"wa-b", "mediaType":"system"}),
             ],
             ..Default::default()
@@ -3193,12 +3197,47 @@ mod tests {
         assert_eq!((state("a"), state("b")), (1, 0));
         let sent = chat_a();
         assert_eq!(sent["hasOutgoingHistory"], true);
+        assert_eq!(sent["hasMessageHistory"], true);
         assert_eq!(sent["lastSuccessfulOutgoing"]["accountId"], "wa-a");
         assert!(sent.get("historyRemapBlocked").is_none());
+        conn.execute_batch(
+            "UPDATE chat_history_summary SET has_history = 0, has_outgoing = 0 WHERE chat_id = 'a';
+             UPDATE meta SET value = '7' WHERE key = 'schema_version';"
+        ).unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(chat_a()["hasMessageHistory"], true);
         clear_chat_messages(&conn, "a").unwrap();
         assert_eq!((state("a"), state("b")), (1, 0));
         assert_eq!(chat_a()["hasMessageHistory"], false);
         assert!(chat_a().get("lastSuccessfulOutgoing").is_none());
+    }
+
+    #[test]
+    fn folder_plan_history_keeps_the_sender_separate_from_the_folder_account() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        save_snapshot(&conn, &AppSnapshot {
+            chats: vec![
+                json!({"id":"first", "accountId":"wa-a", "hasMessageHistory":true}),
+                json!({"id":"existing", "accountId":"wa-a"}),
+            ],
+            messages: vec![
+                json!({"id":"first-send", "chatId":"first", "accountId":"wa-b", "direction":"out", "systemKind":"scheduled_plan", "deliveryStatus":"sent", "sentAt":"2026-11-01T10:00:00Z"}),
+                json!({"id":"earlier-own-send", "chatId":"existing", "accountId":"wa-a", "direction":"out", "systemKind":"scheduled_plan", "deliveryStatus":"sent", "sentAt":"2026-11-01T09:00:00Z"}),
+                json!({"id":"later-foreign-send", "chatId":"existing", "accountId":"wa-b", "direction":"out", "systemKind":"scheduled_plan", "deliveryStatus":"sent", "sentAt":"2026-11-01T10:00:00Z"}),
+            ],
+            ..Default::default()
+        }).unwrap();
+        while refresh_chat_history_batch(&conn).unwrap() {}
+        conn.execute_batch(
+            "UPDATE chat_history_summary SET has_history = 0, has_outgoing = 0;
+             UPDATE meta SET value = '8' WHERE key = 'schema_version';"
+        ).unwrap();
+        migrate(&conn).unwrap();
+        for chat in load_chats_with_history(&conn).unwrap() {
+            assert_eq!(chat["hasMessageHistory"], chat["id"] == "existing");
+            assert_eq!(chat["lastSuccessfulOutgoing"]["accountId"], "wa-b");
+        }
     }
 
     #[test]

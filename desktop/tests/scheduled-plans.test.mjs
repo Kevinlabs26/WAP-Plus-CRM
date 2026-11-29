@@ -343,6 +343,21 @@ test('a disconnect at the final send gate defers only that recipient and retains
  assert.deepEqual(sent,[['2','b'],['1','a']]);
 });
 
+test('random gaps are sampled once per send across alternating accounts and survive reload',async()=>{
+ const h=harness([plan('a',[item('1'),item('2','b'),item('3')],{gapSec:60,gapMaxSec:90})],{
+  random:()=>h.calls.length===1 ? 0.25 : 0.75,
+ });
+ await h.runner.tick();
+ assert.equal(h.plans[0].cooldownUntil,iso(origin+67500));
+ assert.equal(normalizeScheduledPlans(h.plans)[0].gapMaxSec,90);
+ assert.equal(normalizeScheduledPlans(h.plans)[0].cooldownUntil,iso(origin+67500));
+ h.advance(67499);await h.runner.tick();assert.equal(h.calls.length,1);
+ h.advance(1);await h.runner.tick();
+ h.advance(82499);await h.runner.tick();assert.equal(h.calls.length,2);
+ h.advance(1);await h.runner.tick();
+ assert.deepEqual(h.calls.map(call=>call.slice(1)),[['1',origin],['2',origin+67500],['3',origin+150000]]);
+});
+
 test('offline recipients wait while other accounts send, then resume on the original account',async()=>{
  let online=false;
  const h=harness([plan('a',[item('1'),item('2','b'),item('3'),item('4','b')])],{
@@ -351,7 +366,8 @@ test('offline recipients wait while other accounts send, then resume on the orig
  await h.runner.tick();
  assert.deepEqual(h.calls.map(call=>call[1]),['2']);
  assert.equal(h.plans[0].error,'planQueue.offline');
- h.advance(30000);await h.runner.tick();
+ h.advance(29999);await h.runner.tick();assert.equal(h.calls.length,1);
+ h.advance(1);await h.runner.tick();
  assert.deepEqual(h.calls.map(call=>call[1]),['2','4']);
  assert.deepEqual(h.plans[0].items.map(i=>i.status),['pending','sent','pending','sent']);
  h.advance(30000);await h.runner.tick();

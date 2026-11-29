@@ -55,7 +55,7 @@ import { persist, scheduleStatsRecompute } from "./persist";
 import { notifyInboundMessages, type InboundNotifyItem } from "@/lib/inboundMessageNotify";
 import { emitLiveInboundMessages } from "@/lib/aiAutoReply";
 import { needsFullMessageReconcile } from "./messageReconcilePolicy";
-import { isConversationMessage } from "@/lib/chatActivity";
+import { isConversationMessage, withOutgoingChatHistory } from "@/lib/chatActivity";
 
 /**
  * 单次同步 set() 的 item 预算：超出则切块、块间让出主线程，避免一次 ingest
@@ -472,13 +472,15 @@ export function createIngestSlice({
           }
           // 出站回执：送达 / 已读
           if (event.type === "messages.ack") {
-            const activeChats = new Set<string>();
+            const outgoingByChat = new Map<string, Message[]>();
             messages = applyMessagesAck(messages, items, undefined, deviceId, message => {
-              if (isConversationMessage(message)) activeChats.add(message.chatId);
+              if (!isConversationMessage(message)) return;
+              const outgoing = outgoingByChat.get(message.chatId);
+              if (outgoing) outgoing.push(message);
+              else outgoingByChat.set(message.chatId, [message]);
             });
-            if (activeChats.size) {
-              chats = chats.map(chat => activeChats.has(chat.id) && !chat.hasMessageHistory
-                ? { ...chat, hasMessageHistory: true } : chat);
+            if (outgoingByChat.size) {
+              chats = chats.map(chat => outgoingByChat.get(chat.id)?.reduce(withOutgoingChatHistory, chat) ?? chat);
             }
             const acks = ackItemsByAccount.get(deviceId) || [];
             for (const raw of items) {

@@ -417,7 +417,7 @@ export interface AppState extends PersistSlice {
     dueAt: string,
     note?: string
   ) => number;
-  updateSettings: (patch: Partial<AppSettings>) => void;
+  updateSettings: (patch: Partial<AppSettings>, options?: { deferPersist?: boolean }) => void;
   toggleQuickReplyPin: (id: string) => void;
   recordQuickReplyUsage: (id: string) => void;
   secretSaveStatus: "idle" | "saving" | "failed";
@@ -431,7 +431,7 @@ export interface AppState extends PersistSlice {
   moveChatFolderToParent: (folderId: string, parentId: string) => boolean;
   reorderChatFolder: (folderId: string, targetFolderId: string, after?: boolean) => void;
   /** 主归属移入分组（从其它组移除）；folderId=null 则回未分组 */
-  moveChatToFolder: (chatId: string, folderId: string | null, options?: { removeClones?: boolean }) => void;
+  moveChatToFolder: (chatId: string, folderId: string | null, options?: { removeClones?: boolean; deferPersist?: boolean }) => void;
   removeChatFromFolder: (chatId: string, folderId: string) => boolean;
   moveChatsToFolders: (assignments: { chatId: string; folderId: string }[]) => number;
   /** 分身到另一分组（主归属不变） */

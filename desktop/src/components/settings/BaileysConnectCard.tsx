@@ -132,6 +132,7 @@ export function BaileysConnectCard({
         prev.connection === next.connection &&
         prev.qrDataUrl === next.qrDataUrl &&
         prev.lastError === next.lastError &&
+        prev.syncStorage?.receivingPaused === next.syncStorage?.receivingPaused &&
         (prev.user?.id || "") === (next.user?.id || "") &&
         (prev.user?.name || "") === (next.user?.name || "") &&
         (prev.reconnectAttempts ?? 0) === (next.reconnectAttempts ?? 0)
@@ -371,7 +372,7 @@ export function BaileysConnectCard({
         applyStatus(cur);
         if (cur.connection === "connected") return;
         // 网络错误不等于凭据失效；自动开登录窗不能清掉仍有效的会话。
-        if (cur.signedIn) return;
+        if (cur.signedIn || cur.syncStorage?.receivingPaused) return;
         // 重连中：等 bridge 自己恢复，不要 restart 清掉登录
         if (
           cur.connection === "reconnecting" ||
@@ -404,6 +405,7 @@ export function BaileysConnectCard({
   // 禁止：状态一变就 baileysRestart(true) —— 会把已登录会话清掉并导致顶栏闪烁
 
   const connectedUi = status?.connection === "connected";
+  const storagePaused = status?.syncStorage?.receivingPaused === true;
   const embedded = variant === "embedded";
 
   const doLogout = () =>
@@ -699,7 +701,7 @@ export function BaileysConnectCard({
                   : t("baileysConnect.generating")
                 : error || hint || t("baileysConnect.waitingQrShort")}
             </p>
-            {(status?.connection === "reconnecting" ||
+            {(storagePaused || status?.connection === "reconnecting" ||
               status?.connection === "starting") && (
               <Button
                 variant="secondary"
@@ -710,21 +712,23 @@ export function BaileysConnectCard({
                 {busyAction === "reconnect" ? t("baileysConnect.reconnecting") : t("baileysConnect.safeReconnect")}
               </Button>
             )}
-            <Button
-              variant="primary"
-              size="sm" className="w-full text-2xs"
-              disabled={busy || !tauri}
-              onClick={() => {
-                sessionStorage.removeItem("wap-baileys-auto-restart");
-                sessionStorage.removeItem(popupAutoStartKey);
-                void requestNewQr();
-              }}
-            >
-              {busyAction === "qr" ? t("baileysConnect.generating") : t("baileysConnect.getQr")}
-            </Button>
+            {!storagePaused && (
+              <Button
+                variant="primary"
+                size="sm" className="w-full text-2xs"
+                disabled={busy || !tauri}
+                onClick={() => {
+                  sessionStorage.removeItem("wap-baileys-auto-restart");
+                  sessionStorage.removeItem(popupAutoStartKey);
+                  void requestNewQr();
+                }}
+              >
+                {busyAction === "qr" ? t("baileysConnect.generating") : t("baileysConnect.getQr")}
+              </Button>
+            )}
           </div>
         )}
-        {pairingControls}
+        {!storagePaused && pairingControls}
       </div>
     );
   }
@@ -788,7 +792,7 @@ export function BaileysConnectCard({
                 : t("baileysConnect.generatingNewQrWait")
               : error || hint || t("baileysConnect.startingWaitQr")}
           </div>
-          {(status?.connection === "reconnecting" ||
+          {(storagePaused || status?.connection === "reconnecting" ||
             status?.connection === "starting") && (
             <Button
               variant="secondary"
@@ -799,18 +803,20 @@ export function BaileysConnectCard({
               {busyAction === "reconnect" ? t("baileysConnect.reconnecting") : t("baileysConnect.safeReconnectKeepLogin")}
             </Button>
           )}
-          <Button
-            variant="primary"
-            size="sm" className="text-2xs"
-            disabled={busy || !tauri}
-            onClick={() => {
-              sessionStorage.removeItem("wap-baileys-auto-restart");
-              sessionStorage.removeItem(popupAutoStartKey);
-              void requestNewQr();
-            }}
-          >
-            {busyAction === "qr" ? t("baileysConnect.generating") : t("baileysConnect.getNewQr")}
-          </Button>
+          {!storagePaused && (
+            <Button
+              variant="primary"
+              size="sm" className="text-2xs"
+              disabled={busy || !tauri}
+              onClick={() => {
+                sessionStorage.removeItem("wap-baileys-auto-restart");
+                sessionStorage.removeItem(popupAutoStartKey);
+                void requestNewQr();
+              }}
+            >
+              {busyAction === "qr" ? t("baileysConnect.generating") : t("baileysConnect.getNewQr")}
+            </Button>
+          )}
           {!compact && (
             <button
               type="button"
@@ -823,7 +829,7 @@ export function BaileysConnectCard({
           )}
         </div>
       )}
-      {!connectedUi && pairingControls}
+      {!connectedUi && !storagePaused && pairingControls}
       <p className="mt-2 text-2xs text-zinc-600">
         {t("baileysConnect.unofficialWarning")}
       </p>

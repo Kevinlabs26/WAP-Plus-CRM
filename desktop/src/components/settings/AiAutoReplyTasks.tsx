@@ -54,7 +54,7 @@ export function AiAutoReplyTasks(){
     if(search&&!`${contact.name} ${contact.phone} ${chat.contactName}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))return false;
     if(showHistory&&date&&new Date(row.record?.at||row.message?.sentAt||Date.now()).toLocaleDateString("en-CA")!==date)return false;
     if(filter==="pending"&&!pending(row)||filter==="failed"&&!failed(row)||filter==="human"&&!human(row))return false;
-    return showHistory||resolveAutoReplyScope({...settings,aiAutoReplyPaused:false,aiAutoReplyDisabled:false},row.chatId).mode==="auto"&&(pending(row)||failed(row)||human(row));
+    return showHistory||resolveAutoReplyScope({...settings,aiAutoReplyPaused:false,aiAutoReplyDisabled:false},row.chatId,false,{chats,contacts}).mode==="auto"&&(pending(row)||failed(row)||human(row));
   }).sort((a,b)=>Number(pending(b))-Number(pending(a))||(b.record?.at||b.message?.sentAt||"").localeCompare(a.record?.at||a.message?.sentAt||""));
   const rowTime=(row:Row)=>Date.parse(row.record?.at||row.message?.sentAt||"")||0;
   const grouped=new Map<string,{contactId?:string;rows:Row[]}>();

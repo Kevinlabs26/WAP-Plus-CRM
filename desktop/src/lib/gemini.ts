@@ -120,6 +120,7 @@ export async function geminiGenerate(opts: GeminiCredentials & {
   temperature?: number;
   json?: boolean;
   maxOutputTokens?: number;
+  thinkingLevel?: "MINIMAL" | "LOW" | "MEDIUM" | "HIGH";
   signal?: AbortSignal;
   onText?: (text: string) => void;
   feature?:AiUsageFeature;
@@ -134,6 +135,7 @@ export async function geminiGenerate(opts: GeminiCredentials & {
   if (opts.maxOutputTokens && opts.maxOutputTokens > 0) {
     generationConfig.maxOutputTokens = opts.maxOutputTokens;
   }
+  if (opts.thinkingLevel) generationConfig.thinkingConfig = { thinkingLevel: opts.thinkingLevel };
   const body: Record<string, unknown> = {
     contents: [{ role: "user", parts: [{ text: user }] }],
     generationConfig,

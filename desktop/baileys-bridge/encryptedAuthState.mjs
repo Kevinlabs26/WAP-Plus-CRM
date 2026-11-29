@@ -31,7 +31,11 @@ function deriveAuthKey(masterKey) {
 }
 
 function sanitizeAuthFileName(rawName) {
-  return String(rawName || "").replace(/\//g, "__").replace(/:/g, "-");
+  const name = String(rawName || "");
+  if (name.includes("\\") || name.includes("\0")) {
+    throw new Error("Invalid Baileys auth file name");
+  }
+  return name.replace(/\//g, "__").replace(/:/g, "-");
 }
 
 function isEncryptedPayload(rawBytes) {
@@ -91,9 +95,10 @@ function createPerFileSerializer() {
     const previous = tails.get(fileName) || Promise.resolve();
     const next = previous.catch(() => {}).then(operation);
     tails.set(fileName, next);
-    next.finally(() => {
+    const cleanup = () => {
       if (tails.get(fileName) === next) tails.delete(fileName);
-    });
+    };
+    void next.then(cleanup, cleanup);
     return next;
   };
 }
@@ -153,7 +158,7 @@ export async function useEncryptedMultiFileAuthState(authDir, masterKey) {
   await migratePlaintextAuthFiles(authDir, masterKey);
   const runSerialized = createPerFileSerializer();
 
-  const writeAuthJson = (fileName, value) => {
+  const writeAuthJson = async (fileName, value) => {
     const safeName = sanitizeAuthFileName(fileName);
     const filePath = join(authDir, safeName);
     const jsonText = JSON.stringify(value, BufferJSON.replacer);
@@ -174,7 +179,7 @@ export async function useEncryptedMultiFileAuthState(authDir, masterKey) {
     }
   };
 
-  const removeAuthJson = (fileName) => {
+  const removeAuthJson = async (fileName) => {
     const safeName = sanitizeAuthFileName(fileName);
     const filePath = join(authDir, safeName);
     return runSerialized(safeName, async () => {

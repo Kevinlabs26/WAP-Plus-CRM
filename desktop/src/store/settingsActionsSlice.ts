@@ -4,7 +4,9 @@ import {
 } from "@/lib/storage";
 import { calcStats } from "./calcStats";
 import { stripRetiredAiSettings } from "@/lib/retiredAiServices";
-import { importPhonesToFolder } from "./importPhonesToFolder";
+import { planFolderPhoneImport } from "./importPhonesToFolder";
+import { folderMembershipPatch } from "./chatFolderActions";
+import { createActivity } from "./activityActions";
 import {
   exportBackup as exportBackupAction,
   exportContactsCsv as exportContactsCsvAction,
@@ -14,7 +16,7 @@ import { deferDuringRestore, isDataRestoreActive } from "./restoreGuard";
 import { persist } from "./persist";
 import type { ScheduledMessage } from "@/types/crm";
 import { isGroupWelcomeTask } from "@/lib/groupWelcome";
-import { removeSalesStage, resolveSalesStageLabel } from "@/lib/contactWorkflow";
+import { removeSalesStage, resolveActiveSalesStage, resolveSalesStageLabel } from "@/lib/contactWorkflow";
 import { MAX_RECENT_QUICK_REPLIES, normalizeQuickReplyIds } from "@/lib/quickReplies";
 
 let lastSecretSaveErrorAt = 0;
@@ -100,8 +102,8 @@ export function createSettingsActionsSlice({
       }
       return deleted;
     },
-    updateSettings: (patch) => {
-      if (deferDuringRestore(() => get().updateSettings(patch))) return;
+    updateSettings: (patch, options) => {
+      if (deferDuringRestore(() => get().updateSettings(patch, options))) return;
       let changed = false;
       set((state) => {
         const previousView = state.settings.accountViewMode;
@@ -156,7 +158,7 @@ export function createSettingsActionsSlice({
           patch.chatFolders !== undefined || patch.chatFolderClones !== undefined ||
           patch.salesStageOrder !== undefined || patch.salesStageLabels !== undefined ||
           patch.musePrivacyByAccountId !== undefined || patch.groupWelcomeRules !== undefined;
-        persist(get, structureChanged);
+        persist(get, structureChanged && !options?.deferPersist);
       }
     },
 
@@ -295,21 +297,44 @@ export function createSettingsActionsSlice({
     },
 
     importPhonesToFolder: (folderId, rawText) => {
-      return importPhonesToFolder(folderId, rawText, {
-        getFolder: (id) =>
-          (get().settings.chatFolders || []).find((folder) => folder.id === id),
-        getContacts: () => get().contacts,
-        getChats: () => get().chats,
-        defaultAccountId: () => get().settings.activeAccountId,
-        selectedPhoneId: () => get().selectedPhoneId,
-        addContact: (contact) => get().addContact(contact),
-        prependChat: (chat) => set((state) => ({ chats: [chat, ...state.chats] })),
-        moveChatToFolder: (chatId, id, options) => get().moveChatToFolder(chatId, id, options),
-        recomputeStats: () => get().recomputeStats(),
-        // importPhonesToFolder 会在批次结束时请求立即保存完整快照。
-        persist: (immediate = false) => persist(get, immediate),
-        pushToast: (message, tone) => get().pushToast(message, tone),
+      if (deferDuringRestore(() => get().importPhonesToFolder(folderId, rawText))) return { matched: 0, created: 0, skipped: 0 };
+      const state = get();
+      const folder = (state.settings.chatFolders || []).find(item => item.id === folderId);
+      if (!folder) {
+        state.pushToast("分组不存在", "error");
+        return { matched: 0, created: 0, skipped: 0 };
+      }
+      const { newContacts, newChats, chatIds, result } = planFolderPhoneImport(rawText, {
+        contacts: state.contacts,
+        chats: state.chats,
+        folderAccountId: folder.scope?.type === "account" ? folder.scope.accountId : undefined,
+        defaultAccountId: state.settings.activeAccountId,
+        selectedPhoneId: state.selectedPhoneId,
+        stage: resolveActiveSalesStage("new", state.settings.salesStageOrder),
       });
+      const folders = folderMembershipPatch(state.settings, chatIds, folderId, true);
+      if (folders && (newChats.length || Object.keys(folders).length)) {
+        const contacts = newContacts.length ? [...state.contacts, ...newContacts] : state.contacts;
+        const chats = newChats.length ? [...newChats.reverse(), ...state.chats] : state.chats;
+        const selected = newContacts.at(-1);
+        set({
+          contacts,
+          chats,
+          settings: { ...state.settings, ...folders },
+          ...(newChats.length ? { stats: calcStats(chats, state.followUps, contacts, state.messages) } : {}),
+          ...(selected ? {
+            selectedContactId: selected.id,
+            selectedChatId: `chat-${selected.id}`,
+            activeNav: "chats",
+            activities: [...newContacts.slice(-2000).reverse().map(contact =>
+              createActivity(contact.id, "contact_created", "创建客户", `来源 ${contact.source}`)
+            ), ...state.activities].slice(0, 2000),
+          } : {}),
+        });
+        persist(get, true);
+      }
+      state.pushToast(`导入完成 · 匹配 ${result.matched} · 新建 ${result.created} · 跳过 ${result.skipped}`, "success");
+      return result;
     },
 
     exportBackup: async (includeMedia = false) => {

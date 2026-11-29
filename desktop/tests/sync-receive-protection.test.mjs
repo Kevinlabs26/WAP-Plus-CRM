@@ -60,14 +60,16 @@ test('disk failures close the receive transport once and reconnection waits for 
  }finally{if(spool)await spool.flush();rmSync(dir,{recursive:true,force:true});}
 });
 
-test('a history burst pauses further reception at the memory threshold without dropping its accepted events',async()=>{
+test('a history burst pauses reception at 64 MiB and recovers all accepted events',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'wap-storage-pressure-')),key=randomBytes(32),{context,calls}=transport();
  let spool;
  try{
   spool=await createEventSpool(dir,key,{onPause:()=>context.pauseForStorage()});context.eventSpool=spool;
   const body='x'.repeat(512*1024);let accepted=0;
-  while(context.socket&&accepted<1000)spool.record({seq:++accepted,type:'messages.sync',payload:{body}});
-  assert.ok(accepted>0&&accepted<100);assert.equal(calls.filter(call=>call==='close').length,1);assert.equal(spool.health.receivingPaused,true);
+  while(context.socket&&accepted<140)spool.record({seq:++accepted,type:'messages.sync',payload:{body}});
+  assert.ok(spool.health.pendingBytes>=64*1024*1024&&spool.health.pendingBytes<65*1024*1024);
+  assert.equal(calls.filter(call=>call==='close').length,1);assert.equal(spool.health.receivingPaused,true);
+  assert.match(spool.health.warning,/已暂停接收.*尚未落盘/);
   await spool.recover();const rows=await spool.read(0,[],1000);
   assert.equal(rows.length,accepted);assert.equal(rows.at(-1).seq,accepted);assert.equal(spool.health.receivingPaused,false);
  }finally{if(spool)await spool.flush();rmSync(dir,{recursive:true,force:true});}

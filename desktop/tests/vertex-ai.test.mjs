@@ -49,17 +49,20 @@ test("Vertex service-account model discovery reads the catalog and probes its pr
   assert.ok(fetchMock.mock.calls.every(call => !call.arguments[0].includes("-tts")));
 });
 
-test("Vertex Express streams suggestions with a dotted API key", async t => {
+test("Vertex Express streams a single suggestion with room for Gemini 3.5 Flash thinking and JSON", async t => {
   t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.equal(url, `${root}/publishers/google/models/${VERTEX_DEFAULT_MODEL}:streamGenerateContent?alt=sse`);
     assert.equal(options.headers.get("x-goog-api-key"), "AQ.vertex-test-key");
     assert.equal(options.headers.get("Authorization"), null);
+    const config = JSON.parse(options.body).generationConfig;
+    assert.equal(config.maxOutputTokens, 4096);
+    assert.deepEqual(config.thinkingConfig, { thinkingLevel: "LOW" });
     return new Response(`data: ${JSON.stringify(candidate({ text: '[{"text":"Bonjour"}]' }))}\n\n`);
   });
   const updates = [];
   const result = await generateSuggestions({ id: "c", name: "Client", tags: [] }, [],
     { aiProvider: "vertex", vertexCredential: "AQ.vertex-test-key", geminiKey: "other-key", aiModel: "" },
-    { onProgress: update => updates.push(update) });
+    { count: 1, onProgress: update => updates.push(update) });
   assert.equal(result.source, "vertex");
   assert.equal(result.suggestions[0].text, "Bonjour");
   assert.equal(updates[0].source, "vertex");

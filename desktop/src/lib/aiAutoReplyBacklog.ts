@@ -39,13 +39,18 @@ export function createAutoReplyBacklogScheduler() {
   let stopped = false;
   return {
     stop() { stopped = true; retainMessageChats("ai-auto-reply-loading", []); },
-    async schedule(previous: AppSettings) {
+    async schedule(previous: AppSettings, affectedChatIds?: ReadonlySet<string>, previousState?: Pick<AppState, "chats" | "contacts">) {
       const initial = useAppStore.getState();
       if (stopped || !initial.hydrated || isDataRestoreActive() || isAppLockActive()) return;
+      const settings = initial.settings;
+      if (affectedChatIds?.size === 0 || settings.aiAutoReplyPaused || settings.aiAutoReplyDisabled ||
+          settings.aiReplyMode !== "auto" && !settings.chatFolders?.some(folder => folder.autoReplyMode === "auto") &&
+          !Object.values(settings.aiAutoReplyModeByChatId || {}).includes("auto")) return;
       const epoch = getDataRestoreGeneration();
-      const candidates = initial.chats.filter(chat => !chat.isGroup && !chat.localOnly && !chat.archived
-        && resolveAutoReplyScope(previous, chat.id).mode !== "auto"
-        && resolveAutoReplyScope(initial.settings, chat.id).mode === "auto");
+      const candidates = initial.chats.filter(chat => (!affectedChatIds || affectedChatIds.has(chat.id))
+        && !chat.isGroup && !chat.localOnly && !chat.archived
+        && resolveAutoReplyScope(previous, chat.id, false, previousState || initial).mode !== "auto"
+        && resolveAutoReplyScope(settings, chat.id, false, initial).mode === "auto");
       let reportedError = false;
       for (const candidate of candidates) {
         if (stopped || isDataRestoreActive() || getDataRestoreGeneration() !== epoch || isAppLockActive()) return;
@@ -53,7 +58,7 @@ export function createAutoReplyBacklogScheduler() {
         const current = useAppStore.getState();
         const chat = current.chats.find(chat => chat.id === candidate.id);
         if (!chat || chat.contactId !== candidate.contactId || chat.accountId !== candidate.accountId
-            || resolveAutoReplyScope(current.settings, chat.id).mode !== "auto") continue;
+            || resolveAutoReplyScope(current.settings, chat.id, false, current).mode !== "auto") continue;
         const runtime = useAutoReplyRuntime.getState().byChat[chat.id];
         if (runtime && runtime.phase !== "human") continue;
         if (!isAwaitingReply(chat, unansweredInbound(current, chat)?.direction)) continue;
@@ -70,7 +75,7 @@ export function createAutoReplyBacklogScheduler() {
             const target = fresh.chats.find(item => item.id === chat.id);
             if (stopped || isDataRestoreActive() || getDataRestoreGeneration() !== epoch || isAppLockActive()
                 || !target || target.contactId !== chat.contactId || target.accountId !== chat.accountId
-                || accountFor(fresh, target) !== accountId || resolveAutoReplyScope(fresh.settings, chat.id).mode !== "auto") {
+                || accountFor(fresh, target) !== accountId || resolveAutoReplyScope(fresh.settings, chat.id, false, fresh).mode !== "auto") {
               valid = false;
               break;
             }

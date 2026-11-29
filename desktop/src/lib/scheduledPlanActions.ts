@@ -2,7 +2,7 @@ import { flushPersist, useAppStore } from "@/store/appStore";
 import { translateCurrent } from "@/i18n";
 import { isDataRestoreActive } from "@/store/restoreGuard";
 import { campaignHasMedia } from "@/lib/broadcastCampaign";
-import { scheduledPlanHistoryAccounts, MAX_SCHEDULED_PLANS, MAX_SCHEDULED_PLAN_ITEMS, MIN_SCHEDULED_GAP_SEC, MAX_PLAN_STEPS, planSteps, recipientKey, scheduledPlanTargets, scheduledMediaBytes, type ScheduledPlan } from "./scheduledPlans";
+import { scheduledPlanHistoryAccounts, MAX_SCHEDULED_PLANS, MAX_SCHEDULED_PLAN_ITEMS, validScheduledGap, MAX_PLAN_STEPS, planSteps, recipientKey, scheduledPlanTargets, scheduledMediaBytes, type ScheduledPlan } from "./scheduledPlans";
 
 export class DuplicateScheduledPlanError extends Error {
   constructor(readonly planIds: string[], readonly count: number) { super(translateCurrent("planQueue.duplicates", { count })); }
@@ -47,7 +47,7 @@ export async function saveScheduledPlan(input: Omit<ScheduledPlan, "id" | "creat
   const activeCount = plans.filter(plan => ["pending", "running", "paused"].includes(plan.status)).length;
   if (!input.items.length || input.items.length > MAX_SCHEDULED_PLAN_ITEMS || activeCount >= MAX_SCHEDULED_PLANS) throw new Error(translateCurrent("planQueue.capacity"));
   const dueAt = startNow ? new Date().toISOString() : input.dueAt;
-  if ((!startNow && (!Number.isFinite(Date.parse(dueAt)) || Date.parse(dueAt) <= Date.now())) || !Number.isFinite(input.gapSec) || input.gapSec < MIN_SCHEDULED_GAP_SEC || input.gapSec > 3600) throw new Error(translateCurrent("planQueue.invalidTime"));
+  if ((!startNow && (!Number.isFinite(Date.parse(dueAt)) || Date.parse(dueAt) <= Date.now())) || !validScheduledGap(input.gapSec, input.gapMaxSec)) throw new Error(translateCurrent("planQueue.invalidTime"));
   if ((!input.text.trim() && !input.media) || input.text.length > 4000 || input.mediaUnavailable) throw new Error(translateCurrent("planQueue.invalidContent"));
   const steps = planSteps(input);
   if (input.audioMode !== undefined && !["file", "audio", "voice"].includes(input.audioMode)) throw new Error(translateCurrent("planQueue.invalidContent"));
@@ -59,8 +59,9 @@ export async function saveScheduledPlan(input: Omit<ScheduledPlan, "id" | "creat
   if (sizes.some(size => size > 8 * 1024 * 1024)) throw new Error(translateCurrent("settingsQuickReplies.mediaTooLarge"));
   if (plans.reduce((sum, plan) => sum + planSteps(plan).reduce((n, s) => n + (s.media?.size || 0), 0), sizes.reduce((a,b)=>a+b,0)) > 64 * 1024 * 1024) throw new Error(translateCurrent("quickLibrary.mediaCapacity"));
   const lastContacted = scheduledPlanHistoryAccounts(state);
-  const fallbackAccountId = input.items.find(item => !item.recipient.endsWith("@g.us") && !lastContacted.has(recipientKey("", item.recipient)))?.accountId;
-  const resolved = scheduledPlanTargets(state, input.items.map(item => item.chatId), fallbackAccountId);
+  const firstContactAccounts = new Map(input.items.filter(item => !item.recipient.endsWith("@g.us") && !lastContacted.has(recipientKey("", item.recipient))).map(item => [item.chatId, item.accountId]));
+  const confirmed = new Set(input.items.filter(item => item.confirmedFirstContact).map(item => item.chatId));
+  const resolved = scheduledPlanTargets(state, input.items.map(item => item.chatId), undefined, confirmed, firstContactAccounts);
   if (resolved.length !== input.items.length || input.items.some(item => !state.settings.waAccounts.some(account => account.id === item.accountId) ||
     !resolved.some(target => target.chatId === item.chatId && target.accountId === item.accountId && target.recipient === item.recipient))) throw new Error(translateCurrent("planQueue.targetsChanged"));
   const duplicates = duplicateScheduledPlans({ ...input, dueAt }, plans).filter(p => !confirmedDuplicates.includes(p.id));

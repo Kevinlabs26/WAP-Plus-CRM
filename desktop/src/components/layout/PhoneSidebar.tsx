@@ -11,6 +11,8 @@ import {
 } from "react-virtuoso";
 import { useAppStore, flushPersist } from "@/store/appStore";
 import { pendingBroadcastThread } from "@/lib/broadcastCampaign";
+import { buildPersonThreadRows } from "@/lib/personThreads";
+import { chatHasMessageHistory } from "@/lib/chatActivity";
 import { copyInactiveFolderNumbers, copyNeverRepliedFolderNumbers } from "@/lib/folderUnreplied";
 import { findChatsWithInbound, findLatestChatActivity } from "@/lib/storage";
 import { isAndroidBridgePhone } from "@/store/deviceIngest";
@@ -594,6 +596,26 @@ export function PhoneSidebar() {
         .getState()
         .chats.find((c) => c.id === preferredChatId);
       if (chat) {
+        if (sendChannel === "baileys" && isAllAccountsView && !contact.isGroup && !chatHasMessageHistory(chat)) {
+          const state = useAppStore.getState();
+          const [thread] = buildPersonThreadRows({
+            contacts: state.contacts,
+            chats: state.chats,
+            messages: state.messages,
+            seed: contact,
+          }).filter(row => row.hasActivity);
+          const actualChat = thread && state.chats.find(item => item.id === thread.chatId);
+          const actualContact = actualChat && state.contacts.find(item => item.id === actualChat.contactId);
+          if (actualChat && actualContact) {
+            setSelectedChat(actualChat.id, thread.accountId);
+            const owner = actualChat.accountId || actualChat.phoneId || actualContact.accountId;
+            if (owner === thread.accountId && (!actualContact.accountId || actualContact.accountId === owner)) {
+              void markChatRead(actualChat, actualContact);
+            }
+            trace("state updated", { mode: "active-account-thread" });
+            return;
+          }
+        }
         setSelectedChat(preferredChatId);
         void markChatRead(chat, contact);
         if (sendChannel === "baileys") {
@@ -1547,7 +1569,7 @@ export function PhoneSidebar() {
   ) => {
     const c = contactById.get(chat.contactId);
     const preview = lastBodyByChat.get(chat.id) || chat.lastMessage || "";
-    const chatAccountId = chat.accountId || c?.accountId || dataAccountId;
+    const chatAccountId = chat.accountId || chat.phoneId || c?.accountId || dataAccountId;
     return (
       <ChatSidebarRow
         key={opts?.cloneId ? `clone-${opts.cloneId}` : chat.id}
@@ -2093,20 +2115,17 @@ export function PhoneSidebar() {
             ? accountViewMode.accountId
             : liveBaileysAccountId || activeAccountId || undefined
         }
-        onCreated={(group) => {
+        onCreated={async (group) => {
           const owner =
             accountViewMode?.type === "account"
               ? accountViewMode.accountId
               : liveBaileysAccountId || activeAccountId || "wa-default";
-          const opened = openJoinedGroup({
+          const opened = await openJoinedGroup({
             accountId: owner,
             groupJid: group.jid,
             group,
             source: "group-create",
-            ingest: (events) =>
-              ingestBridgeEvents(
-                events as Parameters<typeof ingestBridgeEvents>[0]
-              ),
+            ingest: ingestBridgeEvents,
             findContactId: (groupJid, accountId) =>
               useAppStore
                 .getState()
@@ -2116,7 +2135,7 @@ export function PhoneSidebar() {
                     (contact.accountId || contact.boundPhoneId) === accountId
                 )?.id,
             openContact: openContactWorkspace,
-          });
+          }).catch(() => false);
           if (!opened) void syncConversations();
         }}
       />

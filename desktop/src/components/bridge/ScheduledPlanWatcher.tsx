@@ -24,7 +24,8 @@ export function ScheduledPlanWatcher() {
         const state = useAppStore.getState();
         if (!state.settings.waAccounts.some(account => account.id === item.accountId)) return "missing";
         if (!isWaAccountConnected(state.settings.waAccounts, item.accountId, state.settings.liveBaileysAccountId, state.baileysUi.connection)) return "offline";
-        const target = scheduledPlanTargets(state, [item.chatId], item.accountId)[0];
+        const confirmed = item.confirmedFirstContact ? new Set([item.chatId]) : undefined;
+        const target = scheduledPlanTargets(state, [item.chatId], item.accountId, confirmed)[0];
         if (!target || target.accountId !== item.accountId || target.recipient !== item.recipient) return "missing";
         return "ready";
       },
