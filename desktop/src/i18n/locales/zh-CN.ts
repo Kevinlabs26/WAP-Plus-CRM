@@ -3004,7 +3004,7 @@ export default {
   "baileysConnect.interrupted": "连接中断：{error}。可先点“安全重连”，仍失败再重新获取二维码。",
   "baileysConnect.retriesFailed": "已重试 {count} 次仍未连上。请点“安全重连”，或重新获取二维码后扫码。",
   "baileysConnect.restoringSession": "正在恢复会话，一般无需扫码。若超过一分钟仍无进展，请点安全重连。",
-  "baileysConnect.loggedOutPreparing": "已退出登录，正在准备新二维码…",
+  "baileysConnect.loggedOut": "当前会话已退出。可手动获取二维码重新关联设备。",
   "baileysConnect.errorQr": "Baileys 出错，请重新获取二维码",
   "baileysConnect.waitingQrShort": "等待二维码…",
   "baileysConnect.desktopRequired": "请用桌面壳打开（npm run tauri dev），浏览器无法启动 Baileys",

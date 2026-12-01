@@ -4,12 +4,19 @@ import {readFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {stripTypeScriptTypes} from 'node:module';
 import vm from 'node:vm';
+import {Boom} from '@hapi/boom';
+import {DisconnectReason, getErrorCodeFromStreamError} from 'baileys';
+import {useEncryptedMultiFileAuthState} from '../baileys-bridge/encryptedAuthState.mjs';
 import {createEventSpool} from '../baileys-bridge/eventSpool.mjs';
 
 const source=readFileSync(new URL('../baileys-bridge/index.mjs',import.meta.url),'utf8');
 const transportCode=source.slice(source.indexOf('function pauseForStorage()'),source.indexOf('async function getCachedGroupMetadata'));
 const connectCode=source.slice(source.indexOf('async function connect(opts'),source.indexOf('async function connectInternal(opts'));
+const reconnectCode=source.slice(source.indexOf('function scheduleReconnect()'),source.indexOf('async function connectInternal(opts'));
+const updateStart=source.indexOf('    sock.ev.on("connection.update"');
+const updateCode=source.slice(updateStart,source.indexOf('\n  } catch (error)',updateStart));
 function transport(){
  const calls=[];
  const socket={ev:{removeAllListeners(){calls.push('detach');}},ws:{close(){calls.push('close');}},async end(){calls.push('end');}};
@@ -28,7 +35,7 @@ test('transient connection setup failures keep retrying with bounded backoff and
   clearTimeout(id) { timers.delete(id); },
   async connectInternal(opts) { assert.equal(opts.clearAuth, false); if (++attempts < 4) throw Error('temporary network failure'); },
  });
- vm.runInContext(source.slice(source.indexOf('function scheduleReconnect()'), source.indexOf('async function connectInternal(opts')), context);
+ vm.runInContext(reconnectCode, context);
  await assert.rejects(() => context.connect({clearAuth: false}));
  for (let i = 0; i < 3; i++) {
   assert.equal(timers.size, 1);
@@ -41,6 +48,128 @@ test('transient connection setup failures keep retrying with bounded backoff and
  context.eventSpool.health.receivingPaused = true; context.scheduleReconnect(); assert.equal(timers.size, 0);
  context.eventSpool.health.receivingPaused = false; context.connection = 'logged_out';
  context.scheduleReconnect(); assert.equal(timers.size, 0);
+});
+
+function simulatedConnection(user, reconnect) {
+ const timers = new Map();
+ const sock = {
+  user,
+  authState: {creds: {registered: true}},
+  ev: {on(event, listener) { assert.equal(event, 'connection.update'); this.update = listener; }},
+ };
+ let nextTimer = 0;
+ const context = vm.createContext({
+  sock, authMe: user, DisconnectReason, myGen: 1, connectGeneration: 1,
+  connection: 'connected', lastError: '', qrDataUrl: '', reconnectAttempts: 0,
+  reconnectTimer: undefined, connectPromise: null,
+  eventSpool: {health: {receivingPaused: false}}, contacts: new Map(), messages: new Map(),
+  setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer; },
+  clearTimeout(id) { timers.delete(id); },
+  hasPendingPhonePairing() { return false; },
+  QRCode: {toDataURL() { assert.fail('an existing session must not generate a QR code'); }},
+  syncDbg() {}, push() {}, scheduleAvatarsForActive() {}, hydrateGroupSubjects() {},
+  connectInternal: reconnect,
+ });
+ vm.runInContext(reconnectCode + '\n' + updateCode, context);
+ return {context, timers, update: sock.ev.update};
+}
+
+test('status receipt errors reconnect with the saved session and suppress QR updates', async t => {
+ const dir = mkdtempSync(join(tmpdir(), 'wap-status-reconnect-'));
+ t.after(() => rmSync(dir, {recursive: true, force: true}));
+ const key = randomBytes(32);
+ const user = {id: 'fixture@s.whatsapp.net'};
+ const {state, saveCreds} = await useEncryptedMultiFileAuthState(dir, key);
+ Object.assign(state.creds, {me: user, registered: true});
+ await saveCreds();
+ const credsPath = join(dir, 'creds.json');
+ const before = readFileSync(credsPath);
+
+ for (const type of ['text', 'media']) {
+  let attempts = 0;
+  const {context, timers, update} = simulatedConnection(user, async opts => {
+   assert.equal(opts.clearAuth, false);
+   const restored = await useEncryptedMultiFileAuthState(dir, key);
+   assert.deepEqual(restored.state.creds.me, user);
+   assert.equal(restored.state.creds.registered, true);
+   attempts++;
+   await update({connection: 'open'});
+  });
+  const ack = {tag: 'ack', attrs: {class: 'status', type, id: 'synthetic-receipt'}};
+  const {statusCode} = getErrorCodeFromStreamError({tag: 'stream:error', attrs: {}, content: [ack]});
+  assert.equal(statusCode, DisconnectReason.badSession);
+  const error = new Boom('Stream Errored (ack)', {statusCode, data: ack});
+  await update({connection: 'close', lastDisconnect: {error}});
+  await update({qr: 'synthetic-qr'});
+  assert.equal(context.connection, 'reconnecting');
+  assert.equal(context.qrDataUrl, '');
+  assert.equal(timers.size, 1);
+  const [id, run] = timers.entries().next().value;
+  timers.delete(id);
+  run();
+  await context.connectPromise;
+  assert.equal(attempts, 1);
+  assert.equal(context.connection, 'connected');
+  assert.equal(context.reconnectAttempts, 0);
+  assert.deepEqual(readFileSync(credsPath), before);
+ }
+});
+
+test('explicit session rejection or replacement still stops automatic reconnect', async () => {
+ const cases = [
+  [DisconnectReason.loggedOut, {tag: 'ack', attrs: {class: 'status'}}, 'logged_out'],
+  [DisconnectReason.badSession, {tag: 'ack', attrs: {class: 'message'}}, 'logged_out'],
+  [DisconnectReason.badSession, undefined, 'logged_out'],
+  [DisconnectReason.connectionReplaced, undefined, 'error'],
+ ];
+ for (const [statusCode, data, expected] of cases) {
+  const {context, timers, update} = simulatedConnection(
+   {id: 'fixture@s.whatsapp.net'},
+   () => assert.fail('automatic reconnect must stop'),
+  );
+  const error = new Boom('fixture disconnect', {statusCode, data});
+  await update({connection: 'close', lastDisconnect: {error}});
+  assert.equal(context.connection, expected);
+  assert.equal(context.qrDataUrl, '');
+  assert.equal(timers.size, 0);
+ }
+});
+
+test('opening the QR dialog cannot replace a known session or clear credentials automatically', async () => {
+ const card = readFileSync(new URL('../src/components/settings/BaileysConnectCard.tsx', import.meta.url), 'utf8');
+ const requests = [];
+ const account = {id: 'fixture-slot', historyPhoneE164: '+12025550100'};
+ let status = {connection: 'logged_out'};
+ const context = vm.createContext({
+  tauri: true, slotAccountId: account.id, statusGeneration: {current: 0},
+  currentSlotRef: {current: account.id},
+  useAppStore: {getState: () => ({settings: {waAccounts: [account]}})},
+  baileysStatus: async () => status,
+  baileysRestart: async (clearAuth, id) => {
+   requests.push([clearAuth, id]);
+   status = {connection: 'qr', qrDataUrl: 'synthetic-qr'};
+  },
+  window: {setTimeout(callback) { callback(); }},
+  t: key => key, setBusyAction() {}, setPairingCode() {}, setPairingError() {},
+  setHint() {}, setStatus() {}, applyStatus() {},
+  setError(message) { if (message) assert.fail(message); },
+ });
+ const requestCode = card.slice(card.indexOf('  const canAutoStartQr'), card.indexOf('  const requestPairing'));
+ vm.runInContext(stripTypeScriptTypes(requestCode) + '\nthis.request = requestNewQr;', context);
+ assert.match(card, /await requestNewQr\(true\)/);
+ await context.request(true);
+ delete account.historyPhoneE164;
+ status.user = {id: 'fixture@s.whatsapp.net'};
+ await context.request(true);
+ status = {connection: 'reconnecting'};
+ await context.request(true);
+ assert.deepEqual(requests, []);
+ status = {connection: 'error'};
+ await context.request(true);
+ assert.deepEqual(requests, [[false, account.id]]);
+ status = {connection: 'logged_out'};
+ await context.request();
+ assert.deepEqual(requests, [[false, account.id], [true, account.id]]);
 });
 
 test('disk failures close the receive transport once and reconnection waits for durable recovery',async()=>{

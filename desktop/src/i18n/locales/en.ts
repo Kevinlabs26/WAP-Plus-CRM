@@ -3005,7 +3005,7 @@ export default {
   "baileysConnect.interrupted": "Connection interrupted: {error}. Try Safe reconnect first; if it still fails, request a new QR code.",
   "baileysConnect.retriesFailed": "Still offline after {count} attempts. Select Safe reconnect or request a new QR code to reset and scan again.",
   "baileysConnect.restoringSession": "Restoring the session; a scan is usually not needed. Select Safe reconnect if there is no progress after one minute.",
-  "baileysConnect.loggedOutPreparing": "Logged out; preparing a new QR code…",
+  "baileysConnect.loggedOut": "This session is logged out. You can request a QR code to link the device again.",
   "baileysConnect.errorQr": "Baileys error; request a new QR code",
   "baileysConnect.waitingQrShort": "Waiting for a QR code…",
   "baileysConnect.desktopRequired": "Open the desktop app (npm run tauri dev); the browser cannot start Baileys",

@@ -1434,10 +1434,11 @@ async function connectInternal(opts = {}) {
         setTimeout(() => void hydrateGroupSubjects(), 2_500);
       }
       if (update.connection === "close") {
-        const statusCode = update.lastDisconnect?.error?.output?.statusCode;
+        const disconnectError = update.lastDisconnect?.error;
+        const statusCode = disconnectError?.output?.statusCode;
         const errMsg =
-          update.lastDisconnect?.error?.message ||
-          String(update.lastDisconnect?.error || "Connection Terminated");
+          disconnectError?.message ||
+          String(disconnectError || "Connection Terminated");
         lastError = errMsg;
         lastDisconnectAt = Date.now();
         if (statusCode === 405) {
@@ -1451,13 +1452,13 @@ async function connectInternal(opts = {}) {
           clearTimeout(reconnectTimer);
           return;
         }
-        const loggedOut =
-          statusCode === DisconnectReason.loggedOut || statusCode === 401;
-        // badSession 才清；403 有时是临时限制，勿动辄清 auth
-        const shouldClear =
-          loggedOut || statusCode === DisconnectReason.badSession;
+        // Baileys maps unrecognized stream errors to badSession, including status acknowledgements.
+        const statusAck = disconnectError?.data?.tag === "ack" &&
+          disconnectError.data.attrs?.class === "status";
+        const sessionRejected = statusCode === DisconnectReason.loggedOut ||
+          (statusCode === DisconnectReason.badSession && !statusAck);
 
-        if (shouldClear) {
+        if (sessionRejected) {
           connection = "logged_out";
           qrDataUrl = "";
           // 桌面端重新扫码会先停止整个旧进程；不能在旧消息缓存上创建新身份。

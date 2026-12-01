@@ -22,7 +22,7 @@ import { resolveAccountIdentity } from "@/lib/accountIdentity";
 
 type Props = {
   className?: string;
-  /** 打开时若无码自动 restart（弹窗用） */
+  /** 打开时可为尚未关联的账号请求二维码（弹窗用） */
   autoStart?: boolean;
   /** 更紧凑的说明文案 */
   compact?: boolean;
@@ -53,7 +53,7 @@ function statusHint(status: BaileysStatus | undefined, t: (key: TranslationKey, 
     return t("baileysConnect.restoringSession");
   }
   if (status.connection === "logged_out")
-    return t("baileysConnect.loggedOutPreparing");
+    return t("baileysConnect.loggedOut");
   if (status.connection === "error")
     return status.lastError || t("baileysConnect.errorQr");
   return status.lastError || t("baileysConnect.waitingQrShort");
@@ -197,7 +197,15 @@ export function BaileysConnectCard({
     applyStatus(next);
   };
 
-  const requestNewQr = async () => {
+  const canAutoStartQr = (next: BaileysStatus) => {
+    const account = useAppStore.getState().settings.waAccounts?.find(a => a.id === slotAccountId);
+    return !account?.historyPhoneE164 && !account?.phoneE164 &&
+      !next.user && !next.signedIn && !next.syncStorage?.receivingPaused && !next.qrDataUrl &&
+      (next.connection === "logged_out" || next.connection === "error" ||
+        next.connection === "qr" || !next.connection);
+  };
+
+  const requestNewQr = async (automatic = false) => {
     if (!tauri) {
       setError(t("baileysConnect.desktopRequiredShort"));
       return;
@@ -206,7 +214,7 @@ export function BaileysConnectCard({
     setPairingCode("");
     setPairingError("");
     statusGeneration.current++;
-    setHint(t("baileysConnect.generatingNewQr"));
+    setHint(t(automatic ? "baileysConnect.generatingNewQrWait" : "baileysConnect.generatingNewQr"));
     setError("");
     setStatus((s) =>
       s
@@ -216,8 +224,9 @@ export function BaileysConnectCard({
     try {
       const current = await baileysStatus(slotAccountId);
       applyStatus(current);
-      if (current.connection === "connected" || current.signedIn) return;
-      await baileysRestart(true, slotAccountId);
+      if (current.connection === "connected" || current.signedIn ||
+          (automatic && !canAutoStartQr(current))) return;
+      await baileysRestart(!automatic, slotAccountId);
       const deadline = Date.now() + 45_000;
       while (Date.now() < deadline) {
         await new Promise((r) => window.setTimeout(r, 800));
@@ -361,7 +370,7 @@ export function BaileysConnectCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tauri, slotAccountId]);
 
-  // 弹窗/连接页：仅「确实没会话」时要码；已连接/重连中绝不 clearAuth
+  // 弹窗只给尚未绑定的账号唤起二维码。
   useEffect(() => {
     if (!autoStart || !tauri || busy) return;
     let cancelled = false;
@@ -370,28 +379,9 @@ export function BaileysConnectCard({
         const cur = await baileysStatus(slotAccountId);
         if (cancelled) return;
         applyStatus(cur);
-        if (cur.connection === "connected") return;
-        // 网络错误不等于凭据失效；自动开登录窗不能清掉仍有效的会话。
-        if (cur.signedIn || cur.syncStorage?.receivingPaused) return;
-        // 重连中：等 bridge 自己恢复，不要 restart 清掉登录
-        if (
-          cur.connection === "reconnecting" ||
-          cur.connection === "starting"
-        ) {
-          return;
-        }
-        if (cur.qrDataUrl) return;
-        // 仅 logged_out / error / 无码 qr 时出新码
-        if (
-          cur.connection === "logged_out" ||
-          cur.connection === "error" ||
-          cur.connection === "qr" ||
-          !cur.connection
-        ) {
-          if (sessionStorage.getItem(popupAutoStartKey) === "1") return;
-          sessionStorage.setItem(popupAutoStartKey, "1");
-          await requestNewQr();
-        }
+        if (!canAutoStartQr(cur) || sessionStorage.getItem(popupAutoStartKey) === "1") return;
+        sessionStorage.setItem(popupAutoStartKey, "1");
+        await requestNewQr(true);
       } catch {
         /* Watcher 会提示 */
       }

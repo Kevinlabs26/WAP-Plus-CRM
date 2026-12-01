@@ -3005,7 +3005,7 @@ export default {
   "baileysConnect.interrupted": "Connexion interrompue : {error}. Essayez d’abord Reconnexion sûre ; si l’échec persiste, demandez un nouveau code QR.",
   "baileysConnect.retriesFailed": "Toujours hors ligne après {count} tentatives. Sélectionnez Reconnexion sûre ou demandez un nouveau code QR pour réinitialiser et rescanner.",
   "baileysConnect.restoringSession": "Restauration de la session ; aucun scan n’est généralement requis. Sélectionnez Reconnexion sûre si rien ne change après une minute.",
-  "baileysConnect.loggedOutPreparing": "Déconnecté ; préparation d’un nouveau code QR…",
+  "baileysConnect.loggedOut": "Cette session est déconnectée. Vous pouvez demander un code QR pour réassocier l’appareil.",
   "baileysConnect.errorQr": "Erreur Baileys ; demandez un nouveau code QR",
   "baileysConnect.waitingQrShort": "En attente du code QR…",
   "baileysConnect.desktopRequired": "Ouvrez l’application de bureau (npm run tauri dev) ; le navigateur ne peut pas démarrer Baileys",
