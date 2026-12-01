@@ -5130,7 +5130,7 @@ dependencies = [
 
 [[package]]
 name = "wap-plus-crm"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "base64 0.22.1",
  "bzip2",
