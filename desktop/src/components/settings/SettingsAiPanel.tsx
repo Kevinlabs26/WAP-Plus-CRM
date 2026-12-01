@@ -1,18 +1,22 @@
 import { useAppStore } from "@/store/appStore";
 import { Input, SectionLabel } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   listProviderModels,
   type ModelOption,
 } from "@/lib/listModels";
 import type { AppSettings } from "@/store/appStore";
 import { getOpenAiCompatibleConfig, hasAiCredentials } from "@/lib/aiProviders.ts";
+import { groqKeys } from "@/lib/groq";
 import { useI18n } from "@/i18n";
 import { TimeZoneSelect } from "@/components/ui/TimeZoneSelect";
 import { systemTimeZone } from "@/lib/timeZone";
 import { isChatModel, type ModelPurpose } from "@/lib/modelCapabilities";
+import { aiModelEndpoint } from "@/lib/retiredAiServices";
 import { MuseWebFields } from "./MuseWebFields";
+import { LocalAiSetup, LOCAL_AI_MODELS_ID } from "./LocalAiSetup";
+import { AiProviderSelect } from "./AiProviderSelect";
 import { geminiGenerate } from "@/lib/gemini";
 import {
   listVertexModels, packVertexCredentials, parseVertexServiceAccount, unpackVertexCredentials,
@@ -23,6 +27,14 @@ export function SettingsAiPanel() {
   const { t } = useI18n();
   const settings = useAppStore((state) => state.settings);
   const updateSettings = useAppStore((state) => state.updateSettings);
+  const [localModelsVersion, setLocalModelsVersion] = useState(0);
+  const refreshLocalModels = useCallback(() => setLocalModelsVersion(version => version + 1), []);
+
+  function showLocalModels() {
+    const section = document.getElementById(LOCAL_AI_MODELS_ID);
+    section?.scrollIntoView({ block: "nearest" });
+    section?.focus({ preventScroll: true });
+  }
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
@@ -33,7 +45,9 @@ export function SettingsAiPanel() {
 
       <section className="border-t border-zinc-800 pt-4">
         <SectionLabel>{t("settingsAi.modelService")}</SectionLabel>
-        <AiServiceFields settings={settings} updateSettings={updateSettings} />
+        <AiServiceFields settings={settings} updateSettings={updateSettings} groqKeyPool
+          onShowLocalModels={showLocalModels} localModelsVersion={localModelsVersion} />
+        <LocalAiSetup autoCheck={settings.aiProvider === "ollama"} onModelsChanged={refreshLocalModels} />
         {settings.aiProvider!=="muse"&&<p className="mt-3 text-2xs text-zinc-600">{t("settingsAi.keyHint")}</p>}
         <div className="mt-3">
           <TimeZoneSelect value={settings.aiTimeZone} onChange={aiTimeZone => updateSettings({ aiTimeZone })}
@@ -44,28 +58,22 @@ export function SettingsAiPanel() {
   );
 }
 
-export function AiServiceFields({ settings, updateSettings, showMockHint = true, allowMuse = true }: { settings: AppSettings; updateSettings: (patch: Partial<AppSettings>) => void; showMockHint?: boolean; allowMuse?: boolean }) {
+export function AiServiceFields({
+  settings, updateSettings, showMockHint = true, allowMuse = true, groqKeyPool = false, onShowLocalModels, localModelsVersion,
+}: {
+  settings: AppSettings;
+  updateSettings: (patch: Partial<AppSettings>) => void;
+  showMockHint?: boolean;
+  allowMuse?: boolean;
+  groqKeyPool?: boolean;
+  onShowLocalModels?: () => void;
+  localModelsVersion?: number;
+}) {
   const { t } = useI18n();
   return (
         <div className="mt-3 grid grid-cols-2 gap-3">
-          <label className="col-span-2 block text-2xs text-zinc-500">
-            {t("settingsAi.provider")}
-            <select
-              value={settings.aiProvider}
-              onChange={(event) => updateSettings({ aiProvider: event.target.value as typeof settings.aiProvider, aiModel: "" })}
-              className="ui-control mt-1 w-full px-2.5 text-[13px]"
-            >
-              <option value="mock">{t("settingsAi.provider.mock")}</option>
-              <option value="openai">OpenAI</option>
-              <option value="groq">Groq</option>
-              <option value="openrouter">OpenRouter</option>
-              <option value="gemini">Gemini</option>
-              <option value="vertex">Gemini Vertex AI</option>
-              {allowMuse&&<option value="muse">Muse · {t("muse.web")}</option>}
-              <option value="custom">{t("settingsAi.provider.custom")}</option>
-              <option value="ollama">{t("settingsAi.provider.ollama")}</option>
-            </select>
-          </label>
+          <AiProviderSelect value={settings.aiProvider} allowMuse={allowMuse}
+            onChange={aiProvider => updateSettings({ aiProvider, aiModel: "" })} />
 
           {settings.aiProvider === "mock" && showMockHint && (
             <p className="col-span-2 rounded-lg border border-zinc-800/80 bg-zinc-900/40 px-3 py-2 text-2xs leading-4 text-zinc-500">
@@ -75,9 +83,11 @@ export function AiServiceFields({ settings, updateSettings, showMockHint = true,
           {settings.aiProvider === "openai" && (
             <SecretInput full label="OpenAI API Key" value={settings.openaiKey} placeholder="sk-…" onChange={(value) => updateSettings({ openaiKey: value })} />
           )}
-          {settings.aiProvider === "groq" && (
+          {settings.aiProvider === "groq" && (groqKeyPool ? (
+            <GroqKeysFields value={settings.groqKey} onChange={groqKey => updateSettings({ groqKey })} />
+          ) : (
             <SecretInput full label="Groq API Key" value={settings.groqKey} placeholder="gsk_…" onChange={(value) => updateSettings({ groqKey: value })} />
-          )}
+          ))}
           {settings.aiProvider === "openrouter" && (
             <SecretInput full label="OpenRouter API Key" value={settings.openrouterKey} placeholder="sk-or-v1-…" onChange={(value) => updateSettings({ openrouterKey: value })} />
           )}
@@ -133,7 +143,10 @@ export function AiServiceFields({ settings, updateSettings, showMockHint = true,
             settings.aiProvider === "ollama") && (
             <ModelPicker
               settings={settings}
+              groqAuto={groqKeyPool && settings.aiProvider === "groq"}
               onModelChange={(model) => updateSettings({ aiModel: model })}
+              onShowLocalModels={onShowLocalModels}
+              localModelsVersion={settings.aiProvider === "ollama" ? localModelsVersion : undefined}
             />
           )}
 
@@ -273,17 +286,68 @@ function SecretInput({
   );
 }
 
+function GroqKeysFields({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const { t } = useI18n();
+  const inputId = useId();
+  const [draft, setDraft] = useState("");
+  const keys = groqKeys(value);
+  const canAdd = groqKeys(draft).length > 0;
+
+  function addKeys() {
+    onChange(groqKeys(`${keys.join("\n")}\n${draft}`).join("\n"));
+    setDraft("");
+  }
+
+  return <div className="col-span-2 text-2xs text-zinc-500">
+    <label htmlFor={inputId}>{t("settingsAi.groqKeys")}</label>
+    {keys.length > 0 && <ul className="my-1 max-h-48 space-y-1 overflow-y-auto">
+      {keys.map((key, index) => <li key={index} className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800 px-2.5 py-1">
+        <span>{t("settingsAi.groqKeyItem", { number: index + 1 })} · ••••{key.length > 4 ? key.slice(-4) : ""}</span>
+        <button type="button" className="rounded px-2 py-1 text-xs text-zinc-300 hover:text-red-400"
+          aria-label={t("settingsAi.groqRemoveKey", { number: index + 1 })}
+          onClick={() => onChange(keys.filter(item => item !== key).join("\n"))}>
+          {t("settingsAi.groqRemove")}
+        </button>
+      </li>)}
+    </ul>}
+    <div className="mt-1 flex gap-2">
+      <Input id={inputId} type="password" placeholder="gsk_…" autoComplete="off" value={draft} className="min-w-0"
+        onChange={event => setDraft(event.target.value)}
+        onPaste={event => {
+          const pasted = event.clipboardData.getData("text");
+          if (!/[\r\n]/.test(pasted)) return;
+          event.preventDefault();
+          const { selectionStart, selectionEnd } = event.currentTarget;
+          setDraft(draft.slice(0, selectionStart ?? draft.length) + pasted.replace(/[\r\n]+/g, " ") + draft.slice(selectionEnd ?? draft.length));
+        }}
+        onKeyDown={event => {
+          if (event.key === "Enter" && canAdd) { event.preventDefault(); addKeys(); }
+        }} />
+      <button type="button" className="ui-control shrink-0 px-2.5 disabled:opacity-50"
+        onClick={addKeys} disabled={!canAdd}>{t("settingsAi.groqAddKeys")}</button>
+    </div>
+    <p className="mt-1">{t("settingsAi.groqKeyHint")}</p>
+  </div>;
+}
+
 /** 从提供商 API 读取可用模型，下拉选择；支持自定义手动输入。 */
 export function ModelPicker({
   settings,
   onModelChange,
+  groqAuto = false,
   purpose = "chat",
+  onShowLocalModels,
+  localModelsVersion,
 }: {
   settings: AppSettings;
   onModelChange: (model: string) => void;
+  groqAuto?: boolean;
   purpose?: ModelPurpose;
+  onShowLocalModels?: () => void;
+  localModelsVersion?: number;
 }) {
   const { t } = useI18n();
+  const modelInputId = useId();
   const [models, setModels] = useState<ModelOption[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -293,6 +357,7 @@ export function ModelPicker({
 
   const hasKey = hasAiCredentials(settings);
   const providerConfig = getOpenAiCompatibleConfig(settings);
+  const groqCredentials = settings.aiProvider === "groq" ? settings.groqKey : "";
 
   const load = useCallback(async () => {
     const generation = ++requestGeneration.current;
@@ -312,23 +377,37 @@ export function ModelPicker({
     } finally {
       if (generation === requestGeneration.current) setLoading(false);
     }
-  }, [settings.aiProvider, hasKey, providerConfig?.apiKey, providerConfig?.baseUrl, settings.geminiKey, settings.ollamaUrl, purpose, t]);
+  }, [settings.aiProvider, hasKey, providerConfig?.apiKey, providerConfig?.baseUrl, groqCredentials, settings.geminiKey, settings.ollamaUrl, purpose, t]);
 
   useEffect(() => {
     setManual(false);
     void load();
     return () => { requestGeneration.current++; };
-  }, [load]);
+  }, [load, localModelsVersion]);
 
   const value = settings.aiModel || "";
   const isManualChosen =
     value && !models.some((m) => m.id === value) && loadedFor === settings.aiProvider;
+  const useManualInput = manual || (!groqAuto && isManualChosen);
+  const showLocalModels = settings.aiProvider === "ollama" && onShowLocalModels;
 
   return (
-    <label className="col-span-2 block text-2xs text-zinc-500">
-      {t(purpose === "transcription" ? "settingsAi.speechModel" : "settingsAi.modelOptional")}
-      {manual || isManualChosen ? (
+    <div className="col-span-2 text-2xs text-zinc-500">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+        <label htmlFor={modelInputId}>
+          {t(showLocalModels && !useManualInput ? "localAi.downloadedModels"
+            : purpose === "transcription" ? "settingsAi.speechModel" : "settingsAi.modelOptional")}
+        </label>
+        {showLocalModels && (
+          <button type="button" onClick={showLocalModels} aria-controls={LOCAL_AI_MODELS_ID}
+            className="rounded text-xs font-medium text-brand hover:underline">
+            {t("localAi.browse")}
+          </button>
+        )}
+      </div>
+      {useManualInput ? (
         <Input
+          id={modelInputId}
           value={value}
           onChange={(event) => onModelChange(event.target.value)}
           className="mt-1"
@@ -337,6 +416,7 @@ export function ModelPicker({
       ) : (
         <div className="mt-1 flex gap-2">
           <select
+            id={modelInputId}
             disabled={loading}
             value={value}
             onChange={(event) => {
@@ -350,6 +430,9 @@ export function ModelPicker({
             className="ui-control w-full px-2.5 text-[13px]"
           >
             <option value="">{t("settingsAi.defaultModel")}</option>
+            {groqAuto && value && !models.some(model => model.id === value) && (
+              <option value={value}>{isManualChosen ? t("settingsAi.groqUnavailableModel", { model: value }) : value}</option>
+            )}
             {models.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.label}
@@ -372,11 +455,11 @@ export function ModelPicker({
           {t("settingsAi.loadFailed", { error })}
         </p>
       )}
-      {purpose === "chat" && value && !isChatModel(value) && <p role="alert" className="mt-1 text-xs text-amber-300">{t("settingsAi.textModelOnly")}</p>}
-      <p className="mt-1 text-2xs leading-4 text-zinc-600">
-        {t("settingsAi.modelHint")}
-      </p>
-    </label>
+      {purpose === "chat" && value && !isChatModel(value, aiModelEndpoint(settings)) && <p role="alert" className="mt-1 text-xs text-amber-300">{t("settingsAi.textModelOnly")}</p>}
+      {!showLocalModels && <p className="mt-1 text-2xs leading-4 text-zinc-600">
+        {t(groqAuto ? "settingsAi.groqModelHint" : "settingsAi.modelHint")}
+      </p>}
+    </div>
   );
 }
 

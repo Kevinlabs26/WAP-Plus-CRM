@@ -7,6 +7,8 @@ import type { AppSettings } from "@/store/appStore";
 import { franc } from "franc-min";
 import { geminiGenerate } from "./gemini.ts";
 import { geminiCredentials, getOpenAiCompatibleConfig, hasAiCredentials, chatCompletionOptions } from "./aiProviders.ts";
+import { aiRedirectMode } from "./retiredAiServices.ts";
+import { ollamaFetch } from "./ollamaTransport.ts";
 
 export type TranslateLangCode =
   | "en"
@@ -505,7 +507,7 @@ async function chatComplete(opts: {
   if (opts.provider === "ollama") {
     const base = opts.settings.ollamaUrl.replace(/\/$/, "");
     return trackAiRequest({provider:"ollama",model:opts.settings.aiModel.trim()||"llama3.2",endpoint:base,feature:"translation"},async observe=>{
-    const res = await fetch(`${base}/api/chat`, {
+    const res = await ollamaFetch(base, "/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -537,6 +539,7 @@ async function chatComplete(opts: {
   return trackAiRequest({provider:opts.provider,model:config.model,endpoint:config.baseUrl,feature:"translation"},async observe=>{
   const res = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, {
     method: "POST",
+    redirect: aiRedirectMode(config.baseUrl),
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${config.apiKey}`,
@@ -544,8 +547,6 @@ async function chatComplete(opts: {
     body: JSON.stringify({
       model: config.model,
       ...chatCompletionOptions(opts.provider,config.model,0.2),
-      ...(opts.provider === "groq" && /^openai\/gpt-oss-(20b|120b)$/.test(config.model)
-        ? { reasoning_effort: "low", include_reasoning: false } : {}),
       messages: [
         { role: "system", content: system },
         { role: "user", content: user },

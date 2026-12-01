@@ -1,6 +1,8 @@
 name: macOS build and DMG verification
 
 on:
+  push:
+    branches: [codex/macos]
   workflow_call:
     inputs:
       notarize:
@@ -80,6 +82,10 @@ jobs:
             status=1
           fi
           exit "$status"
+      - name: Test real local Ollama inference
+        if: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
+        timeout-minutes: 10
+        run: bash tools/test-ollama-macos.sh
       - name: Prepare production Google OAuth configuration
         if: ${{ github.ref_type == 'tag' }}
         env:

@@ -1,6 +1,6 @@
 # macOS 构建与验收
 
-GitHub Actions 的 `macOS build and DMG release` 工作流在 `codex/macos` 分支的推送上运行，分别使用 `macos-15`（Apple Silicon）和 `macos-15-intel`。测试构建不需要 Apple 凭据。它从固定哈希的 FFmpeg 与 Opus 源码构建，验证 DMG 中主程序及两个 sidecar 的架构，并用打包后的 FFmpeg 真正转出一段 Opus 音频。
+GitHub Actions 的 `macOS build and DMG verification` 工作流在推送 `codex/macos` 时分别使用 `macos-15`（Apple Silicon）和 `macos-15-intel`。两个 runner 会检查本机内存和模型盘空间、启动 Ollama、下载小模型并通过 CRM 原生请求生成一条回复。工作流还会检查 DMG 中主程序及两个 sidecar 的架构，并用打包的 FFmpeg 转出一段 Opus 音频。测试 DMG 保存在 Actions 制品中，无需 Apple 凭据。
 
 ## GitHub 仓库 Secrets
 
@@ -17,7 +17,7 @@ GitHub Actions 的 `macOS build and DMG release` 工作流在 `codex/macos` 分�
 | `GOOGLE_DESKTOP_CLIENT_JSON` | 现有 Windows 发布已使用的 Google 桌面 OAuth 配置。如仓库已设置，可直接复用 |
 | `TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 复用 Windows 更新包的 Tauri 签名密钥和密码。两种 Mac 发布均需验证更新包签名 |
 
-两个架构的测试构建通过后，可用同一提交创建 `macos-build-v<版本>` 标签来签名、公证并发布，也可创建 `macos-unsigned-build-v<版本>` 标签发布未经 Apple 公证的 DMG。后者使用 `macos-unsigned-v<版本>` Release，DMG 文件名带 `-unsigned`，发布说明会提示 Gatekeeper 首次打开可能需手动允许。Windows 发布继续使用 GitHub 的 Latest Release 入口。
+两个架构的测试构建通过后，在同一提交上推送与应用版本匹配的 `v<版本>` 标签会触发 `Publish desktop release`。工作流将 Windows 和 macOS 安装包发布到同一个 Release。标签推送默认构建未经 Apple 公证的 DMG，文件名带 `-unsigned`。发布工作流的 `notarize_macos` 输入控制 Apple 签名和公证。
 
 两种 Mac 发布都会为 Apple Silicon 和 Intel 生成签名的 `.app.tar.gz` 更新包。两个架构通过验收且 Release 公开后，发布任务才会把对应清单写入 `macos-updates` 分支。Apple 公证版使用 `latest-signed.json`，未经 Apple 公证的版本使用 `latest-unsigned.json`。用户需先手动安装包含新更新入口的 DMG，后续版本可在应用内检查并安装。
 

@@ -57,6 +57,8 @@ test("Vertex Express streams a single suggestion with room for Gemini 3.5 Flash 
     const config = JSON.parse(options.body).generationConfig;
     assert.equal(config.maxOutputTokens, 4096);
     assert.deepEqual(config.thinkingConfig, { thinkingLevel: "LOW" });
+    assert.equal(config.responseJsonSchema.type, "array");
+    assert.equal(config.responseJsonSchema.maxItems, 1);
     return new Response(`data: ${JSON.stringify(candidate({ text: '[{"text":"Bonjour"}]' }))}\n\n`);
   });
   const updates = [];

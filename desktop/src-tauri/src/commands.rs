@@ -436,15 +436,17 @@ pub fn open_chat_media_folder(app: AppHandle) -> Result<(), String> {
         .map_err(|error| format!("无法定位系统下载文件夹：{error}"))?
         .join("WAP Plus CRM");
     std::fs::create_dir_all(&folder).map_err(|error| format!("无法打开下载文件夹：{error}"))?;
+    open_directory(&folder).map_err(|error| format!("无法打开下载文件夹：{error}"))
+}
+
+pub(crate) fn open_directory(folder: &std::path::Path) -> std::io::Result<()> {
     #[cfg(windows)]
-    let result = Command::new("explorer.exe").arg(&folder).spawn();
+    let result = Command::new("explorer.exe").arg(folder).spawn();
     #[cfg(target_os = "macos")]
-    let result = Command::new("open").arg(&folder).spawn();
+    let result = Command::new("open").arg(folder).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let result = Command::new("xdg-open").arg(&folder).spawn();
-    result
-        .map(|_| ())
-        .map_err(|error| format!("无法打开下载文件夹：{error}"))
+    let result = Command::new("xdg-open").arg(folder).spawn();
+    result.map(|_| ())
 }
 
 fn read_binary_attachment(path: String, extensions: &[&str]) -> Result<tauri::ipc::Response, String> {

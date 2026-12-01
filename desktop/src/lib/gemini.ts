@@ -119,6 +119,7 @@ export async function geminiGenerate(opts: GeminiCredentials & {
   user: string;
   temperature?: number;
   json?: boolean;
+  responseJsonSchema?: Record<string, unknown>;
   maxOutputTokens?: number;
   thinkingLevel?: "MINIMAL" | "LOW" | "MEDIUM" | "HIGH";
   signal?: AbortSignal;
@@ -131,7 +132,8 @@ export async function geminiGenerate(opts: GeminiCredentials & {
   const generationConfig: Record<string, unknown> = {
     temperature: opts.temperature ?? 0.7,
   };
-  if (opts.json) generationConfig.responseMimeType = "application/json";
+  if (opts.json || opts.responseJsonSchema) generationConfig.responseMimeType = "application/json";
+  if (opts.responseJsonSchema) generationConfig.responseJsonSchema = opts.responseJsonSchema;
   if (opts.maxOutputTokens && opts.maxOutputTokens > 0) {
     generationConfig.maxOutputTokens = opts.maxOutputTokens;
   }

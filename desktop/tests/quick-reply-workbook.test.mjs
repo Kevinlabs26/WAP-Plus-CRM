@@ -4,7 +4,24 @@ import { Worker } from "node:worker_threads";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import * as XLSX from "xlsx";
-import { readQuickReplyWorkbook } from "../src/lib/quickReplyWorkbook.ts";
+import { quickReplyWorkbookPreview, readQuickReplyWorkbook } from "../src/lib/quickReplyWorkbook.ts";
+
+test("Excel treats standalone @@@ rows as folders and resets the folder on each sheet", async () => {
+  const workbook = XLSX.utils.book_new();
+  const data = [[undefined, "@@@日常用语"], ["阿门", "Amen"], [undefined, "@@@表情包"], ["你好", "Bonjour\n👋"], ["带前缀的译文", "@@@Exemple"]];
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(data), "Replies");
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([["默认分类", "Autre"]]), "Unmarked");
+  const file = new File([XLSX.write(workbook, { type: "buffer", bookType: "xlsx" })], "replies.xlsx");
+  const sheets = await readQuickReplyWorkbook(file);
+  assert.deepEqual(quickReplyWorkbookPreview(sheets), { rows: [
+    { title: "阿门", body: "阿门", category: "日常用语", translation: "Amen" },
+    { title: "你好", body: "你好", category: "表情包", translation: "Bonjour\n👋" },
+    { title: "带前缀的译文", body: "带前缀的译文", category: "表情包", translation: "@@@Exemple" },
+    { title: "默认分类", body: "默认分类", category: "Unmarked", translation: "Autre" },
+  ], invalidRows: [] });
+  sheets[0].translationColumn = null;
+  assert.deepEqual(quickReplyWorkbookPreview(sheets).invalidRows, []);
+});
 
 test("Excel imports every row past the old 1000-reply limit", async () => {
   const workbook = XLSX.utils.book_new();

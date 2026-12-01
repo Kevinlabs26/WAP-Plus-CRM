@@ -2,6 +2,9 @@ import { readAiJson } from "./aiResponse.ts";
 import type { AppSettings } from "@/store/appStore";
 import { getOpenAiCompatibleConfig } from "./aiProviders.ts";
 import { isChatModel, isTranscriptionModel, type ModelPurpose } from "./modelCapabilities.ts";
+import { aiModelEndpoint, aiRedirectMode } from "./retiredAiServices.ts";
+import { ollamaFetch } from "./ollamaTransport.ts";
+import { listGroqModelIds } from "./groq.ts";
 
 export interface ModelOption {
   id: string;
@@ -15,8 +18,9 @@ export async function listProviderModels(
   purpose: ModelPurpose = "chat"
 ): Promise<ModelOption[]> {
   const models = await listAllProviderModels(provider, settings);
+  const endpoint = aiModelEndpoint(settings, provider);
   return models.filter(model => purpose === "transcription" && (provider === "groq" || provider === "openai")
-    ? isTranscriptionModel(model.id) : isChatModel(model.id));
+    ? isTranscriptionModel(model.id) : isChatModel(model.id, endpoint));
 }
 
 async function listAllProviderModels(provider: AppSettings["aiProvider"], settings: AppSettings): Promise<ModelOption[]> {
@@ -28,11 +32,7 @@ async function listAllProviderModels(provider: AppSettings["aiProvider"], settin
         "OpenAI"
       );
     case "groq":
-      return listOpenAiCompatible(
-        "https://api.groq.com/openai/v1/models",
-        settings.groqKey,
-        "Groq"
-      );
+      return (await listGroqModelIds(settings.groqKey)).map(id => ({ id, label: id }));
     case "gemini":
       return listGeminiModels(settings.geminiKey);
     case "ollama":
@@ -57,6 +57,7 @@ async function listOpenAiCompatible(
   label: string
 ): Promise<ModelOption[]> {
   const res = await fetch(url, {
+    redirect: aiRedirectMode(url),
     headers: { Authorization: `Bearer ${apiKey}` },
     signal: AbortSignal.timeout(30_000),
   });
@@ -94,7 +95,7 @@ async function listGeminiModels(apiKey: string): Promise<ModelOption[]> {
 }
 
 async function listOllamaModels(base: string): Promise<ModelOption[]> {
-  const res = await fetch(`${base.replace(/\/$/, "")}/api/tags`, {
+  const res = await ollamaFetch(base, "/api/tags", {
     signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) throw new Error(`Ollama 无法读取模型列表（${res.status}）`);

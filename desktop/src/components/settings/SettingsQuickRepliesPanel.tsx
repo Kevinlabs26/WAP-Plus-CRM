@@ -7,7 +7,7 @@ import { baileysRemoveQuickReply, baileysSyncQuickReplies } from "@/lib/baileys"
 import { isWaAccountConnected } from "@/lib/accountConnection";
 import { filterQuickReplies, quickReplyPreviewText, flattenQuickReplyCategories, getQuickReplyCategories, quickReplyCategoryDescendants, QUICK_REPLY_CATEGORIES, MAX_QUICK_REPLY_MEDIA_BYTES, MAX_QUICK_REPLY_MEDIA_TOTAL_BYTES, type QuickReplySheetLink } from "@/lib/quickReplies";
 import { parseQuickReplyTable, parseQuickReplyTextFile, quickReplySheetRowsWithLinks, QUICK_REPLY_TEXT_IMPORT_LIMIT } from "@/lib/quickReplyImport";
-import { quickReplyColumnIndex, quickReplyColumnName, quickReplyWorkbookRows, type QuickReplyWorkbookSheet } from "@/lib/quickReplyWorkbook";
+import { quickReplyColumnIndex, quickReplyColumnName, quickReplyWorkbookPreview, type QuickReplyWorkbookSheet } from "@/lib/quickReplyWorkbook";
 import { spreadsheetId } from "@/lib/googleSheetApi";
 import { connectSheets, initializeSheets, readSheet, tabRange, useGoogleSheets } from "@/lib/googleSheets";
 import { sheetErrorHint } from "@/lib/googleSheetErrors";
@@ -171,15 +171,7 @@ export function SettingsQuickRepliesPanel({ importOnly = false, defaultCategory 
   const importPreview = useMemo<ReturnType<typeof parseQuickReplyTable> & { error: boolean }>(() => {
     if (importFileError) return { rows: [], invalidRows: [], error: true };
     if (textFilePreview) return { ...textFilePreview, error: false };
-    if (workbookSheets) {
-      const rows = quickReplyWorkbookRows(workbookSheets);
-      let rowNumber = 0;
-      const invalidRows = workbookSheets.flatMap(sheet => sheet.rows.flatMap(row => {
-        rowNumber++;
-        return row[sheet.sendColumn] || (sheet.translationColumn !== null && row[sheet.translationColumn]) ? [] : [rowNumber];
-      }));
-      return { rows, invalidRows, error: false };
-    }
+    if (workbookSheets) return { ...quickReplyWorkbookPreview(workbookSheets), error: false };
     try { return { ...parseQuickReplyTable(importText), error: false }; }
     catch { return { rows: [], invalidRows: [], error: true }; }
   }, [importFileError, importText, workbookSheets, textFilePreview]);
@@ -1063,6 +1055,7 @@ export function SettingsQuickRepliesPanel({ importOnly = false, defaultCategory 
       const lastColumn = Math.max(originalColumn, translationColumn);
       for (const tab of tabsToImport) {
         const rowCount = sheetRowCounts.current.get(tab) || 0;
+        let previousCategory = tab;
         const readPage = async (offset: number, end: number): Promise<void> => {
           const range = (first: string, last: string) => `${tabRange(tab)}!${first}${end ? offset + 1 : ""}:${last}${end || ""}`;
           const wide = !!rowCount || lastColumn >= 26;
@@ -1085,9 +1078,10 @@ export function SettingsQuickRepliesPanel({ importOnly = false, defaultCategory 
             columns[originalColumn] = response.valueRanges[0].values?.[0] || [];
             columns[translationColumn] = response.valueRanges[1].values?.[0] || [];
           }
-          const { rows, links } = quickReplySheetRowsWithLinks([{ name: tab, columns, rowOffset: offset }], groupName, id, {
-            originalColumn, translationColumn, titleSource: sheetTitleSource,
+          const { rows, links, category: lastCategory } = quickReplySheetRowsWithLinks([{ name: tab, columns, rowOffset: offset }], groupName, id, {
+            originalColumn, translationColumn, titleSource: sheetTitleSource, previousCategory,
           });
+          previousCategory = lastCategory;
           for (const [index, row] of rows.entries()) {
             const [title, body, category, translation, parent] = row;
             (sourceByKey[sheetImportKey(row)] ||= []).push(links[index]);

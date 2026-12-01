@@ -1,3 +1,5 @@
+import { quickReplyFolderMarker, type QuickReplyImportRow } from "./quickReplyImport.ts";
+
 export type QuickReplyWorkbookSheet = {
   name: string;
   columns: { index: number; label: string }[];
@@ -83,13 +85,23 @@ export function parseQuickReplyWorkbook(bytes: ArrayBuffer, XLSX: typeof import(
   });
 }
 
-export function quickReplyWorkbookRows(sheets: QuickReplyWorkbookSheet[]) {
-  return sheets.flatMap(sheet => sheet.rows.flatMap(row => {
-    const body = row[sheet.sendColumn] || "";
-    const translation = sheet.translationColumn === null ? "" : row[sheet.translationColumn] || "";
-    if (!body && !translation) return [];
-    const explicitTitle = sheet.titleColumn === null ? "" : row[sheet.titleColumn] || "";
-    const title = (explicitTitle || (body || translation).split(/\r?\n/, 1)[0]);
-    return [{ title, body, category: sheet.name, ...(translation ? { translation } : {}) }];
-  }));
+export function quickReplyWorkbookPreview(sheets: QuickReplyWorkbookSheet[]) {
+  const rows: QuickReplyImportRow[] = [];
+  const invalidRows: number[] = [];
+  let rowNumber = 0;
+  for (const sheet of sheets) {
+    let category = sheet.name;
+    for (const row of sheet.rows) {
+      rowNumber++;
+      const folder = quickReplyFolderMarker(row);
+      if (folder) { category = folder; continue; }
+      const body = row[sheet.sendColumn] || "";
+      const translation = sheet.translationColumn === null ? "" : row[sheet.translationColumn] || "";
+      if (!body && !translation) { invalidRows.push(rowNumber); continue; }
+      const explicitTitle = sheet.titleColumn === null ? "" : row[sheet.titleColumn] || "";
+      const title = explicitTitle || (body || translation).split(/\r?\n/, 1)[0];
+      rows.push({ title, body, category, ...(translation ? { translation } : {}) });
+    }
+  }
+  return { rows, invalidRows };
 }

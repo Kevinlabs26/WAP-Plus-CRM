@@ -1,6 +1,6 @@
 import { normalizePlaybookPlans, normalizePlaybookSchedule, type PlaybookPlan, type PlaybookSchedule } from '@/lib/playbookPlans';
 import { autoReplyDelayRange } from "@/lib/autoReplyDelay";
-import { stripRetiredAiSettings } from "@/lib/retiredAiServices";
+import { OLLAMA_DEFAULT_URL, stripRetiredAiSettings } from "@/lib/retiredAiServices";
 import { normalizeAiReplyTaskRecords, type AiReplyTaskRecord } from "@/lib/aiTaskRecords";
 import type { AutoReplyMode } from "@/lib/autoReplyScope";
 import { normalizePlaybooks, normalizePlaybookBindings, type AiPlaybook } from "@/lib/aiPlaybooks";
@@ -411,7 +411,7 @@ export const defaultSettings: SettingsShape = {
   geminiKey: "",
   vertexCredential: "",
   openrouterKey: "",
-  ollamaUrl: "http://127.0.0.1:11434",
+  ollamaUrl: OLLAMA_DEFAULT_URL,
   bridgeHost: "127.0.0.1",
   bridgePort: 17890,
   bridgeToken: "",

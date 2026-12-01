@@ -5,7 +5,10 @@ import type { Contact, Message, SalesStage } from "@/types/crm";
 import type { AppSettings } from "@/store/appStore";
 import type { AiSource } from "@/lib/aiSuggest";
 import { geminiGenerate } from "./gemini.ts";
-import { geminiCredentials, getOpenAiCompatibleConfig, hasAiCredentials, chatCompletionOptions } from "./aiProviders.ts";
+import { geminiCredentials, getOpenAiCompatibleConfig, hasAiCredentials, chatCompletionOptions, withCompatibleChat } from "./aiProviders.ts";
+import { GroqHttpError } from "./groq.ts";
+import { aiRedirectMode } from "./retiredAiServices.ts";
+import { ollamaFetch } from "./ollamaTransport.ts";
 import { generateMuseWeb } from "./museWeb.ts";
 import { createMuseChatRedactor, museChatMessages } from "./museChatPrivacy.ts";
 import { TRANSLATE_LANGS } from "./translateDraft.ts";
@@ -71,7 +74,7 @@ export async function extractChatSheetFields(
   } else if (provider === "ollama") {
     const base = settings.ollamaUrl;
     raw = await trackAiRequest({ provider: "ollama", model: settings.aiModel.trim() || "llama3.2", endpoint: base, feature: "insight" }, async observe => {
-      const response = await fetch(`${base.replace(/\/$/, "")}/api/chat`, { method: "POST", signal: AbortSignal.timeout(60_000), headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: settings.aiModel.trim() || "llama3.2", stream: false, format: "json", messages: [{ role: "system", content: safeSystem }, { role: "user", content: safeUser }] }) });
+      const response = await ollamaFetch(base, "/api/chat", { method: "POST", signal: AbortSignal.timeout(60_000), headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: settings.aiModel.trim() || "llama3.2", stream: false, format: "json", messages: [{ role: "system", content: safeSystem }, { role: "user", content: safeUser }] }) });
       if (!response.ok) throw Error(`Ollama ${response.status}`);
       const data = await readAiJson(response, observe) as { message?: { content?: string }; response?: string };
       return data.message?.content || data.response || "";
@@ -79,12 +82,16 @@ export async function extractChatSheetFields(
   } else {
     const config = getOpenAiCompatibleConfig(settings);
     if (!config?.apiKey.trim() || !config.model.trim()) throw Error("AI 服务未配置完整");
-    raw = await trackAiRequest({ provider, model: config.model, endpoint: config.baseUrl, feature: "insight" }, async observe => {
-      const response = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, { method: "POST", signal: AbortSignal.timeout(60_000), headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.apiKey}` }, body: JSON.stringify({ model: config.model, ...chatCompletionOptions(provider, config.model, 0.2, 1200), messages: [{ role: "system", content: safeSystem }, { role: "user", content: safeUser }] }) });
-      if (!response.ok) throw Error(`${config.label} ${response.status}`);
-      const data = await readAiJson(response, observe) as { choices?: { message?: { content?: string } }[] };
-      return data.choices?.[0]?.message?.content || "";
-    });
+    raw = await withCompatibleChat(settings, config, (config, signal) =>
+      trackAiRequest({ provider, model: config.model, endpoint: config.baseUrl, feature: "insight" }, async observe => {
+        const response = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, { method: "POST", redirect: provider === "groq" ? "error" : aiRedirectMode(config.baseUrl), signal: signal ?? AbortSignal.timeout(60_000), headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.apiKey}` }, body: JSON.stringify({ model: config.model, ...chatCompletionOptions(provider, config.model, 0.2, 1200), messages: [{ role: "system", content: safeSystem }, { role: "user", content: safeUser }] }) });
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
+          throw provider === "groq" ? new GroqHttpError(response) : Error(`${config.label} ${response.status}`);
+        }
+        const data = await readAiJson(response, observe) as { choices?: { message?: { content?: string } }[] };
+        return data.choices?.[0]?.message?.content || "";
+      }));
   }
   let parsed: unknown;
   try { parsed = JSON.parse(extractJsonObject(raw)); } catch { throw Error("AI 返回格式不正确，请重试"); }
@@ -261,6 +268,7 @@ async function openAiCompatibleInsight(opts: {
   const url = `${opts.baseUrl.replace(/\/$/, "")}/chat/completions`;
   const res = await fetch(url, {
     method: "POST",
+    redirect: opts.provider === "groq" ? "error" : aiRedirectMode(url),
     signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
     headers: {
       "Content-Type": "application/json",
@@ -286,7 +294,7 @@ async function openAiCompatibleInsight(opts: {
     } catch {
       /* ignore */
     }
-    throw new Error(`${opts.label} ${res.status}: ${detail}`);
+    throw opts.provider === "groq" ? new GroqHttpError(res, detail) : new Error(`${opts.label} ${res.status}: ${detail}`);
   }
   const data = (await readAiJson(res,observe)) as {
     choices?: { message?: { content?: string } }[];
@@ -328,7 +336,7 @@ async function ollamaInsight(
 ): Promise<CustomerInsight> {
   const base = settings.ollamaUrl;
   return trackAiRequest({provider:"ollama",model:settings.aiModel.trim()||"llama3.2",endpoint:base,feature:"insight"},async observe=>{
-    const res = await fetch(`${base.replace(/\/$/, "")}/api/chat`, {
+    const res = await ollamaFetch(base, "/api/chat", {
     method: "POST",
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
     headers: { "Content-Type": "application/json" },
@@ -412,7 +420,7 @@ export async function generateCustomerInsight(
     const config = getOpenAiCompatibleConfig(settings);
     if (config) {
       if (!config.model) throw new Error("自定义提供商缺少模型名");
-      const insight = await openAiCompatibleInsight({
+      const insight = await withCompatibleChat(settings, config, (config, signal) => openAiCompatibleInsight({
         baseUrl: config.baseUrl,
         apiKey: config.apiKey,
         model: config.model,
@@ -422,7 +430,7 @@ export async function generateCustomerInsight(
         provider,
         outputLanguage,
         signal,
-      });
+      }), signal);
       return { insight, source: provider as AiSource, fallback: false };
     }
   } catch (e) {

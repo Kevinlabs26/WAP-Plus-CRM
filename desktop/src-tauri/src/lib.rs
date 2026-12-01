@@ -19,6 +19,8 @@ mod google_drive;
 mod image_library;
 mod image_library_import;
 mod muse_web;
+mod ollama;
+mod ollama_hardware;
 mod protocol;
 mod speech_archive;
 mod voice;
@@ -105,6 +107,7 @@ pub fn run() {
         .manage(google_sheets::GoogleState::default())
         .manage(clone_calls::CloneCallsState::default())
         .manage(muse_web::MuseWebState::default())
+        .manage(ollama::OllamaRequests::default())
         .setup(|app| {
             app.manage(app_instance::AppInstanceGuard::acquire(&app.path().app_data_dir()?)?);
             let conn = db::open_db(app.handle())?;
@@ -165,6 +168,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             restart_after_macos_update,
+            ollama::ollama_local_request,
+            ollama::ollama_local_cancel,
+            ollama_hardware::ollama_hardware_report,
+            ollama_hardware::ollama_open_model_folder,
             app_lock::app_lock_status,
             app_lock::app_lock_create,
             app_lock::app_lock_verify,

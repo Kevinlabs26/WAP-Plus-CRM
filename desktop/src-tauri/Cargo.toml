@@ -53,8 +53,8 @@ security-framework = "3.7.0"
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.7"
 windows-registry = "0.6"
-windows = { version = "0.61.3", features = ["ApplicationModel_Core", "Data_Xml_Dom", "Management_Deployment", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_WinRT", "Win32_Storage_Packaging_Appx", "Win32_Storage_EnhancedStorage", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_Ole", "Win32_UI_Accessibility", "Win32_UI_Notifications", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Storage_FileSystem"] }
+windows = { version = "0.61.3", features = ["ApplicationModel_Core", "Data_Xml_Dom", "Management_Deployment", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_WinRT", "Win32_Storage_Packaging_Appx", "Win32_Storage_EnhancedStorage", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_Ole", "Win32_UI_Accessibility", "Win32_UI_Notifications", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
 
 [profile.release]
 panic = "abort"

@@ -5,6 +5,12 @@ const ORIGINAL_HEADER = /^(?:\p{Script=Han}{0,6}\s*)?(?:原文|原始|original|s
 const TRANSLATION_HEADER = /^(?:\p{Script=Han}{0,6}\s*)?(?:翻译|译文|translation|translated|traduction|target)$/iu;
 export const QUICK_REPLY_TEXT_IMPORT_LIMIT = 3_000_000;
 
+export function quickReplyFolderMarker(cells: readonly string[]) {
+  const values = cells.filter(value => value?.trim());
+  if (values.length !== 1) return undefined;
+  return /^@@@(?!@)([^\r\n]+)$/.exec(values[0].trim())?.[1].trim() || undefined;
+}
+
 function parseTabbedWorkspaceJson(text: string) {
   let parsed: unknown;
   try { parsed = JSON.parse(text); }
@@ -26,7 +32,7 @@ function parseTabbedWorkspaceJson(text: string) {
     const record = tab as { workname?: unknown; data?: unknown };
     if (!Array.isArray(record.data)) continue;
     foundData = true;
-    const category = typeof record.workname === "string"
+    let category = typeof record.workname === "string"
       ? record.workname.trim()
       : "";
     for (const source of record.data) {
@@ -36,6 +42,8 @@ function parseTabbedWorkspaceJson(text: string) {
       // remaining language slots are often empty and are intentionally ignored.
       const body = textCell(source[0]);
       const translation = textCell(source[1]);
+      const folder = quickReplyFolderMarker([body, translation]);
+      if (folder) { category = folder; continue; }
       if (!body && !translation) continue;
       const titleLine = (body || translation).split(/\r?\n/).find(line => line.trim()) || "";
       const title = titleLine.trim();
@@ -70,7 +78,7 @@ export function parseQuickReplyTable(input: string) {
   return accumulator.result;
 }
 
-type QuickReplyImportRow = { title: string; body: string; category: string; translation?: string; parent?: string };
+export type QuickReplyImportRow = { title: string; body: string; category: string; translation?: string; parent?: string };
 
 function quickReplyDelimiter(record: string) {
   // Count separators outside quoted fields so punctuation in French bodies is not mistaken for columns.
@@ -90,14 +98,19 @@ function quickReplyRecordAccumulator() {
   const rows: QuickReplyImportRow[] = [];
   const invalidRows: number[] = [];
   let delimiter: string | undefined;
+  let folder = "";
   const add = (record: string, index: number) => {
-    const fields = splitCsvLine(record, delimiter ??= quickReplyDelimiter(record));
+    const separator = delimiter ?? quickReplyDelimiter(record);
+    const fields = splitCsvLine(record, separator);
+    const marker = quickReplyFolderMarker(fields);
+    if (fields.length > 1 || !marker) delimiter = separator;
+    if (marker) { folder = marker; return; }
     const [title = "", body = "", category = "", translation = "", parent = ""] = fields;
     if (index === 0 && /^(标题|名称|title|titre|原文|source|original)$/i.test(title) && /^(内容|正文|body|content|contenu|text|原文|source|original|译文|翻译|translation|translated|traduction)$/i.test(body)) return;
     if (fields.length < 2 || fields.length > 5 || !title || (!body && !translation)) {
       invalidRows.push(index + 1); return;
     }
-    rows.push({ title, body, category, ...(translation ? { translation } : {}), ...(parent ? { parent } : {}) });
+    rows.push({ title, body, category: category || folder, ...(translation ? { translation } : {}), ...(parent ? { parent } : {}) });
   };
   return { add, result: { rows, invalidRows } };
 }
@@ -149,15 +162,16 @@ export function quickReplySheetRowsWithLinks(
   sheets: readonly { name: string; columns: readonly (readonly unknown[])[]; rowOffset?: number }[],
   groupName: string,
   spreadsheetId: string,
-  options: { originalColumn?: number; translationColumn?: number; titleSource?: "original" | "translation" } = {},
+  options: { originalColumn?: number; translationColumn?: number; titleSource?: "original" | "translation"; previousCategory?: string } = {},
 ) {
   const rows: string[][] = [];
   const links: QuickReplySheetLink[] = [];
   const originalColumn = options.originalColumn ?? 0;
   const translationColumn = options.translationColumn ?? 1;
   const titleSource = options.titleSource ?? "original";
-  // shortcut: Tab names beyond 32 characters are shortened to fit category labels; rename long tabs if they must stay distinct.
+  let category = "";
   for (const sheet of sheets) {
+    category = (sheet.rowOffset && options.previousCategory) || sheet.name;
     const originals = sheet.columns[originalColumn] || [];
     const translations = sheet.columns[translationColumn] || [];
     for (let index = 0; index < Math.max(originals.length, translations.length); index++) {
@@ -165,15 +179,17 @@ export function quickReplySheetRowsWithLinks(
       const translation = String(translations[index] ?? "").trim();
       if (index === 0 && !sheet.rowOffset && ((ORIGINAL_HEADER.test(original) && TRANSLATION_HEADER.test(translation)) || (TRANSLATION_HEADER.test(original) && ORIGINAL_HEADER.test(translation)))) continue;
       if (!original && !translation) continue;
+      const folder = quickReplyFolderMarker([original, translation]);
+      if (folder) { category = folder; continue; }
       const titleText = (titleSource === "translation" ? translation : original) || original || translation;
       const title = (titleText.split("\n")[0] || titleText).trim() || titleText;
       const body = original;
       const safeTranslation = translation;
-      rows.push([title, body, sheet.name, safeTranslation, groupName]);
+      rows.push([title, body, category, safeTranslation, groupName]);
       links.push({ spreadsheetId, tab: sheet.name, row: index + 1 + (sheet.rowOffset || 0), originalColumn, translationColumn, titleSnapshot: title, originalSnapshot: original, translationSnapshot: safeTranslation });
     }
   }
-  return { rows, links };
+  return { rows, links, category };
 }
 
 export function quickReplySheetRows(

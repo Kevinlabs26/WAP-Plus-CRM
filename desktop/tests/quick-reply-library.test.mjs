@@ -14,6 +14,17 @@ test('spreadsheet replies preserve quoted multiline bodies and detect actual sep
   assert.equal(parseQuickReplyTable('A,"Bonjour; ça va; mon amie",Accueil').rows[0].category, 'Accueil');
   assert.deepEqual(parseQuickReplyTable('A\t=SUM(1,2)').rows, [{title:'A',body:'=SUM(1,2)',category:''}]);
 });
+test('pasted rows, streamed CSV and workspace JSON skip folder markers and group the following replies', async () => {
+ const text = '"","@@@日常用语"\n"阿门","Amen"\n"@@@ 表情包",""\n"问候","Bonjour\n👋"';
+ const expected = { rows:[{title:'阿门',body:'Amen',category:'日常用语'},{title:'问候',body:'Bonjour\n👋',category:'表情包'}], invalidRows:[] };
+ assert.deepEqual(parseQuickReplyTable(text), expected);
+ assert.deepEqual(await parseQuickReplyTextFile(new File([text], 'replies.csv')), expected);
+ const data = [['', '@@@日常用语'], ['阿门', 'Amen'], ['@@@ 表情包'], ['问候', 'Bonjour\n👋']];
+ assert.deepEqual(parseQuickReplyTable(JSON.stringify({tabs:{one:{workname:'Replies',data}}})).rows, [
+  {title:'阿门',body:'阿门',translation:'Amen',category:'日常用语'},
+  {title:'问候',body:'问候',translation:'Bonjour\n👋',category:'表情包'},
+ ]);
+});
 test('Google Sheet tabs map original and translation columns into editable bilingual replies',()=>{
  const rows=quickReplySheetRows([
   {name:'Accueil',columns:[['Original','Bonjour','Merci'],['Translation','Bonjour, bienvenue','Merci beaucoup']]},
@@ -446,11 +457,14 @@ test('selected sheet tabs import directly with their chosen columns and keep sou
  }finally{h.close();}
 });
 
-test("Google Sheets import pages through row 1201 in column AA and reimports without duplicates", async () => {
+test("Google Sheets keeps folder markers across pages through row 1201 in column AA and reimports without duplicates", async () => {
  const h=harness([]);
  try {
   const originals=Array.from({length:1200},(_,i)=>`Original ${i}`);
   const translations=originals.map((_,i)=>`Translation ${i}`);
+  originals[0] = originals[1100] = '';
+  translations[0] = '@@@日常用语';
+  translations[1100] = '@@@表情包';
   const requested=[];
   h.state.email='test@example.com';
   h.state.readSheet=async(_id,ranges)=>{
@@ -465,14 +479,23 @@ test("Google Sheets import pages through row 1201 in column AA and reimports wit
   h.type('quickLibrary.translationColumn','AA');
   h.click('quickLibrary.importSelectedTabs'+JSON.stringify({count:1}));await new Promise(setImmediate);h.render();
   assert.deepEqual(requested,[["'Tab'!A1:A1000","'Tab'!AA1:AA1000"],["'Tab'!A1001:A1201","'Tab'!AA1001:AA1201"]]);
-  assert.equal(h.state.settings.quickReplies.length,1200);
+  assert.equal(h.state.settings.quickReplies.length,1198);
+  const categories = h.state.settings.quickReplyCustomCategories;
+  const everyday = categories.find(category => category.label === '日常用语');
+  const emoji = categories.find(category => category.label === '表情包');
+  assert.equal(everyday.parentId, categories.find(category => category.label === 'Book').id);
+  assert.equal(emoji.parentId, everyday.parentId);
+  const pageStart = h.state.settings.quickReplies.find(reply => reply.body === 'Original 999');
+  assert.equal(pageStart.category, everyday.id);
+  assert.equal(pageStart.sheetLink.row,1001);
   const last=h.state.settings.quickReplies.find(reply=>reply.body==='Original 1199');
+  assert.equal(last.category, emoji.id);
   assert.equal(last.translation,'Translation 1199');
   assert.equal(last.sheetLink.row,1201);
   assert.equal(last.sheetLink.translationColumn,26);
   h.click('quickLibrary.import');
   h.click('quickLibrary.importSelectedTabs'+JSON.stringify({count:1}));await new Promise(setImmediate);h.render();
-  assert.equal(h.state.settings.quickReplies.length,1200);
+  assert.equal(h.state.settings.quickReplies.length,1198);
  } finally {h.close();}
 });
 
