@@ -7,6 +7,7 @@ import makeWASocket, {
   proto,
 } from "baileys";
 import { useEncryptedMultiFileAuthState } from "./encryptedAuthState.mjs";
+import { createWhatsAppWebVersionResolver } from "./whatsappWebVersion.mjs";
 import pino from "pino";
 import QRCode from "qrcode";
 import { json, requestBody } from "./httpUtil.mjs";
@@ -52,6 +53,7 @@ import {
 } from "./protocol.mjs";
 
 const parentPid = Number(process.env.WAP_PARENT_PID || 0);
+const whatsAppWebVersion = createWhatsAppWebVersionResolver();
 if (parentPid > 0) {
   const parentWatch = setInterval(() => {
     try {
@@ -775,9 +777,12 @@ async function connectInternal(opts = {}) {
     }
     authMe = state.creds.me || undefined;
 
+    const version = await whatsAppWebVersion.resolve();
+    if (myGen !== connectGeneration) return;
     const sock = makeWASocket({
       auth: state,
       logger,
+      version,
       // Desktop 子平台会被 WhatsApp 立即以 428 终止；Web 浏览器指纹可正常登录。
       browser: Browsers.ubuntu("Chrome"),
       // shortcut: request recent history only; revisit if WhatsApp accepts the Desktop fingerprint without 428.
@@ -1435,6 +1440,10 @@ async function connectInternal(opts = {}) {
           String(update.lastDisconnect?.error || "Connection Terminated");
         lastError = errMsg;
         lastDisconnectAt = Date.now();
+        if (statusCode === 405) {
+          whatsAppWebVersion.rejected();
+          logger.warn({ statusCode, version: version.join(".") }, "WhatsApp Web version rejected");
+        }
         if (statusCode === DisconnectReason.connectionReplaced) {
           connection = "error";
           qrDataUrl = "";
