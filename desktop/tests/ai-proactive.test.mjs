@@ -617,6 +617,45 @@ test('an immediate deadline survives reload and stops a queued message at the tr
  }finally{h.close();}
 });
 
+test('retry replaces a previous Muse error with the current eligibility reason',async()=>{
+ const oldError='Muse 聊天上下文不一致，请刷新后重试';
+ for(const reason of ['expired','takeover','unanswered','offline','history_takeover']){
+  const h=await fixture();try{
+   const folder=h.state.settings.chatFolders.find(folder=>folder.id==='folder');
+   Object.assign(folder.aiOutreach,{startMode:'immediate',runNowAt:h.now});
+   globalThis.outreachMuse=async()=>{throw Error(oldError);};
+   await h.api.tickAiOutreach();
+   const previous=h.state.settings.aiOutreachRuns[0];
+   assert.equal(previous.status,'failed');
+   assert.equal(previous.error,oldError);
+
+   h.state.updateSettings({aiProvider:'vertex',vertexCredential:'AQ.test-only',aiModel:'gemini-test'});
+   const manual={id:'manual',chatId:'chat',direction:'out',body:'Synthetic manual message',sentAt:new Date(h.now-1000).toISOString(),deliveryStatus:'sent'};
+   if(reason==='expired')h.advance(2*3600_000);
+   if(reason==='takeover')globalThis.outreachPatch({messages:[manual]});
+   if(reason==='unanswered')Object.assign(h.state.chats[0],{lastMessageDirection:'in',lastMessage:'Synthetic incoming message'});
+   if(reason==='offline')h.state.settings.waAccounts.find(account=>account.id==='a').status='disconnected';
+   if(reason==='history_takeover'){
+    h.state.chats[0].hasMessageHistory=true;
+    globalThis.outreachHistoryItems=[manual];
+   }
+   const check=h.api.inspectOutreachCandidate(h.state,'folder','chat',h.now,previous.id);
+   assert.equal(check.reason,reason==='history_takeover'?'ready':reason);
+   const messagesBefore=h.state.messages.length;
+   assert.equal(await h.api.retryAiOutreach(previous.id),false);
+   const current=h.state.settings.aiOutreachRuns[0];
+   const expectedReason=reason==='history_takeover'?'takeover':reason;
+   assert.equal(current.error,`outreachReason.${expectedReason}`);
+   assert.equal(current.status,'failed');
+   assert.equal(current.id,previous.id);
+   assert.equal(h.calls,0);
+   assert.equal(h.state.messages.length,messagesBefore+(reason==='history_takeover'?1:0));
+   assert.equal(outreachSent.length,0);
+   assert.equal(outreachCheckpoints.at(-1).runs[0].error,current.error);
+  }finally{h.close();}
+ }
+});
+
 test('immediate generation that returns after the deadline becomes expired without creating a draft',async()=>{
  const h=await fixture('draft');try{
   Object.assign(h.state.settings.chatFolders.find(folder=>folder.id==='folder').aiOutreach,{startMode:'immediate',runNowAt:h.now});

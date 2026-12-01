@@ -18,7 +18,7 @@ const mocks={
  './AiOutreachControls':'export const AiOutreachControls="outreach-controls";',
  './AiOutreachPreview':'export const AiOutreachPreview="outreach-preview";',
  '@/components/layout/FolderAiPromptDialog':'export const FolderAiPromptDialog="folder-editor";',
- '@/lib/aiOutreach':'export const stopOutreachTask=async()=>{};export const cancelOutreachRounds=async()=>{};export const outreachFolderDismissal=id=>`outreach-folder:${id}`;export const subscribeOutreachScheduler=()=>()=>{};export const getOutreachSchedulerStatus=()=>({at:0,phase:"idle",error:"",checks:new Map()});export const tickAiOutreach=async()=>{};export const queueOutreachDraft=async()=>{throw Error("unexpected send")};export const retryAiOutreach=async()=>{throw Error("unexpected AI call")};',
+ '@/lib/aiOutreach':'export const stopOutreachTask=async()=>{};export const cancelOutreachRounds=async()=>{};export const outreachFolderDismissal=id=>`outreach-folder:${id}`;export const subscribeOutreachScheduler=()=>()=>{};export const getOutreachSchedulerStatus=()=>({at:0,phase:"idle",error:"",checks:new Map()});export const tickAiOutreach=async()=>{};export const queueOutreachDraft=async()=>{throw Error("unexpected send")};export const retryAiOutreach=async id=>globalThis.aiUiRetry(id);',
 };
 const built=await build({stdin:{contents:`export {AiOutreachTasks} from './src/components/settings/AiOutreachTasks.tsx';export {ChatAiStatusBar} from './src/components/chat/ChatAiStatusBar.tsx';`,resolveDir:root},bundle:true,write:false,platform:'node',format:'esm',jsx:'automatic',alias:{'@':root+'src'},plugins:[{name:'ui-boundaries',setup(b){b.onResolve({filter:/.*/},a=>mocks[a.path]?{path:a.path,namespace:'mock'}:undefined);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path]}));}}]});
 const {AiOutreachTasks,ChatAiStatusBar}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text+'\n//# sourceURL=ai-workflow-ui.js').toString('base64'));
@@ -26,6 +26,7 @@ const nodes=tree=>Array.isArray(tree)?tree.flatMap(nodes):tree?.props?[tree,...n
 const text=tree=>Array.isArray(tree)?tree.map(text).join(''):tree?.props?text(tree.props.children):typeof tree==='string'||typeof tree==='number'?String(tree):'';
 function fixture(){
  let slots=[],cursor=0;const calls=[];
+ globalThis.aiUiRetry=async()=>{throw Error('unexpected AI call');};
  globalThis.aiUiHooks={state(initial){const i=cursor++;if(!(i in slots))slots[i]=typeof initial==='function'?initial():initial;return [slots[i],value=>slots[i]=typeof value==='function'?value(slots[i]):value];}};
  const rule={enabled:true,mode:'auto',trigger:'both',time:'09:00',timeZone:'UTC',dailyLimit:10,minIdleHours:12,goal:'Say hello'};
  const day=new Date().toISOString().slice(0,10);
@@ -33,7 +34,7 @@ function fixture(){
   chatFolders:[{id:'f',name:'Folder A',scope:{type:'account',accountId:'a'},chatIds:['chat'],aiPromptTemplateId:'t',aiOutreach:{...rule}},{id:'other',name:'Folder B',scope:{type:'account',accountId:'b'},chatIds:[],aiOutreach:{...rule}}],waAccounts:[{id:'a',label:'Account A'}],
 aiOutreachRuns:[{id:'q',folderId:'f',chatId:'chat',accountId:'a',day,at:new Date().toISOString(),status:'queued'},{id:'sent',folderId:'f',chatId:'chat',accountId:'a',day,at:new Date().toISOString(),status:'sent'},{id:'failed',folderId:'other',chatId:'chat',accountId:'b',day,at:new Date().toISOString(),status:'failed',error:'Network'}]},
   contacts:[],chats:[{id:'chat',contactName:'Person'}],messagesByChatId:{chat:[]},
-  updateSettings(patch){aiUiState.settings={...aiUiState.settings,...patch};},setSelectedChat(...args){calls.push(['chat',...args]);},goToChats(...args){calls.push(['chats',...args]);},setSettingsOpen(...args){calls.push(['settings',...args]);},pushToast(){}};
+  updateSettings(patch){aiUiState.settings={...aiUiState.settings,...patch};},setSelectedChat(...args){calls.push(['chat',...args]);},goToChats(...args){calls.push(['chats',...args]);},setSettingsOpen(...args){calls.push(['settings',...args]);},pushToast(...args){calls.push(['toast',...args]);}};
 return {calls,render(Component=AiOutreachTasks){cursor=0;if(Component===ChatAiStatusBar)return nodes(Component({chatId:'chat',accountId:'a',connected:true,thread:[],recipient:'+12025550101'}));const savedSlots=slots;slots=[];const child=nodes(Component()).find(node=>typeof node.type==='function'&&node.type.name==='OutreachTasks');slots=savedSlots;cursor=0;return nodes(child.type({active:true}));},get state(){return aiUiState;}};
 }
 
@@ -47,6 +48,28 @@ test('outreach page filters progress by folder, opens its editor and pauses only
  tree.find(node=>node.type==='button'&&text(node)==='aiOutreach.folder.resume').props.onClick();
  await new Promise(resolve=>setImmediate(resolve));assert.equal(h.state.settings.chatFolders[0].aiOutreach.paused,false);
  tree=h.render();assert.ok(tree.some(node=>node.type==='summary'&&text(node)==='aiOutreach.round.sent · 1'));
+});
+
+test('blocked regeneration shows the current reason in the row and notification',async()=>{
+ const h=fixture();
+ const oldError='Muse 聊天上下文不一致，请刷新后重试';
+ const failed=h.state.settings.aiOutreachRuns.find(run=>run.id==='failed');
+ failed.error=oldError;
+ globalThis.aiUiRetry=async id=>{
+  assert.equal(id,failed.id);
+  h.state.updateSettings({aiOutreachRuns:h.state.settings.aiOutreachRuns.map(run=>run.id===id?{...run,error:'outreachReason.takeover'}:run)});
+  return false;
+ };
+ let tree=h.render();
+ tree.find(node=>node.type==='select').props.onChange({target:{value:'other'}});
+ tree=h.render();
+ assert.ok(tree.some(node=>node.type==='p'&&text(node)===oldError));
+ tree.find(node=>node.type==='button'&&text(node)==='aiOutreach.retry').props.onClick();
+ await new Promise(resolve=>setImmediate(resolve));
+ tree=h.render();
+ assert.ok(tree.some(node=>node.type==='p'&&text(node)==='outreachReason.takeover'));
+ assert.ok(!tree.some(node=>node.type==='p'&&text(node)===oldError));
+ assert.deepEqual(h.calls,[['toast','outreachReason.takeover','info']]);
 });
 
 test('chat header provides direct reply mode choices and folder editing without duplicate mode labels',()=>{

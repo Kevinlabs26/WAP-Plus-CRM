@@ -153,7 +153,7 @@ export async function queueOutreachDraft(id:string,approved=true) {
     if (useAppStore.getState().draftReply!==draft) useAppStore.getState().setDraftReply(draft);
     if (!messageId) return false;
     try {
-      await saveRun({...run,status:"queued",messageId,approved});
+      await saveRun({...run,status:"queued",messageId,approved,error:undefined});
       const fresh=useAppStore.getState();
       if(isDataRestoreActive()||getDataRestoreGeneration()!==epoch)return false;
       const status=fresh.settings.aiOutreachRuns.find(item=>item.id===id)?.status;
@@ -306,28 +306,32 @@ export async function tickAiOutreach(now=Date.now(),force=false) {
   }
 }
 
-async function generateOutreach(folderId:string,chatId:string,id:string) {
+async function generateOutreach(folderId:string,chatId:string,id:string, reportBlock?: (reason: Exclude<OutreachReason,"ready">) => Promise<void>) {
   const epoch=getDataRestoreGeneration();
   const routingState=useAppStore.getState();
   if(routingState.settings.aiTaskDismissedIds?.includes(`outreach:${id}`))return false;
   const initialStatus=routingState.settings.aiOutreachRuns.find(run=>run.id===id)?.status;
-  const routed=outreachCandidate(routingState,folderId,chatId,Date.now(),id);
-  if(!routed)return false;
+  const routingCheck=inspectOutreachCandidate(routingState,folderId,chatId,Date.now(),id);
+  if(!routingCheck.candidate){
+    await reportBlock?.(routingCheck.reason);
+    return false;
+  }
   publishScheduler({at:Date.now(),phase:"history",folderId,error:""});
-  await hydrateOutreachHistory(routed.historyChatId);
+  await hydrateOutreachHistory(routingCheck.candidate.historyChatId);
   if(isDataRestoreActive()||getDataRestoreGeneration()!==epoch)return false;
   const now=Date.now();
-  const state=useAppStore.getState(),candidate=outreachCandidate(state,folderId,chatId,now,id);
+  const state=useAppStore.getState(),check=inspectOutreachCandidate(state,folderId,chatId,now,id);
+  const candidate=check.candidate;
   if(state.settings.aiTaskDismissedIds?.includes(`outreach:${id}`))return false;
   if(initialStatus!==state.settings.aiOutreachRuns.find(run=>run.id===id)?.status)return false;
-  if(outreachFolderPaused(folderId))return false;
   const key=candidate&&outreachContextKey(state,folderId,chatId,id,now);
   if(!candidate||!key){
+    const reason=check.reason==="ready"?"changed_context":check.reason;
     const waiting=state.settings.aiOutreachRuns.find(run=>run.id===id&&run.status==="waiting");
-    if(waiting){
-      const {reason}=inspectOutreachCandidate(state,folderId,chatId,now,id);
-      await saveRun({...waiting,status:reason==="expired"?"expired":"cancelled",error:translateCurrent(`outreachReason.${reason==="ready"?"changed_context":reason}`)});
+    if(waiting&&!outreachFolderPaused(folderId)){
+      await saveRun({...waiting,status:reason==="expired"?"expired":"cancelled",error:translateCurrent(`outreachReason.${reason}`)});
     }
+    await reportBlock?.(reason);
     return false;
   }
   const existing=state.settings.aiOutreachRuns.find(run=>run.id===id);
@@ -409,8 +413,9 @@ async function generateOutreach(folderId:string,chatId:string,id:string) {
 export async function retryAiOutreach(id:string){
   const state=useAppStore.getState(),run=state.settings.aiOutreachRuns.find(item=>item.id===id);
   if(state.settings.aiTaskDismissedIds?.includes(`outreach:${id}`))return false;
-  if(running||isDataRestoreActive()||!state.hydrated||!state.uiReady||!run||run.archived||outreachRunExpired(run,state.settings.chatFolders.find(folder=>folder.id===run.folderId)?.aiOutreach)||!["failed","cancelled","draft"].includes(run.status))return false;
+  if(running||isDataRestoreActive()||!state.hydrated||!state.uiReady||!run||run.archived||!["failed","cancelled","draft"].includes(run.status))return false;
   if(run.messageId){
+    if(outreachRunExpired(run,state.settings.chatFolders.find(folder=>folder.id===run.folderId)?.aiOutreach))return false;
     const message=state.messages.find(item=>item.id===run.messageId);
     if(!message||message.deliveryStatus!=="failed"||message.deliveryUncertain)return false;
     const queued={...run,status:"queued" as const},epoch=getDataRestoreGeneration();
@@ -429,5 +434,13 @@ export async function retryAiOutreach(id:string){
       return true;
     }finally{finishOutreachCheck();}
   }
-  running=true;try{return await generateOutreach(run.folderId,run.chatId,id);}finally{finishOutreachCheck();}
+  running=true;
+  try{
+    return await generateOutreach(run.folderId,run.chatId,id,async reason=>{
+      const {settings}=useAppStore.getState();
+      const latest=settings.aiOutreachRuns.find(item=>item.id===id);
+      if(latest!==run||settings.aiTaskDismissedIds?.includes(`outreach:${id}`))return;
+      await saveRun({...run,error:translateCurrent(`outreachReason.${reason}`),skipReason:undefined});
+    });
+  }finally{finishOutreachCheck();}
 }

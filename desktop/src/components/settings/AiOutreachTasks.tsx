@@ -64,6 +64,13 @@ function OutreachTasks() {
     try{await action();}catch(error){useAppStore.getState().pushToast(String(error),"error");}
     finally{setBusy("");}
   };
+  const retry=async(id:string)=>{
+    const previous=useAppStore.getState().settings.aiOutreachRuns.find(run=>run.id===id);
+    if(await retryAiOutreach(id))return;
+    const state=useAppStore.getState();
+    const current=state.settings.aiOutreachRuns.find(run=>run.id===id);
+    state.pushToast((!previous?.messageId&&current!==previous&&current?.error)||t("aiOutreach.stale"),"info");
+  };
   const startBlock=(folder?:ChatFolder)=>!folder?t("aiOutreach.selectFolderNow")
     :settings.aiAutoReplyPaused?t("outreachReason.all_paused")
     :settings.aiOutreachPaused?t("outreachReason.master_paused")
@@ -148,7 +155,7 @@ function OutreachTasks() {
         {run.decisionDetails && <div className="my-2"><AiDecisionDetailsView details={run.decisionDetails}/></div>}
         <div className="flex flex-wrap gap-2">
           {run.status==="draft"&&<Button size="xs" variant="primary" disabled={!!busy||paused||excluded} onClick={()=>void act(run.id,async()=>{if(!await queueOutreachDraft(run.id,true))useAppStore.getState().pushToast(t("aiOutreach.stale"),"info");})}>{t("aiOutreach.confirm")}</Button>}
-          {(run.status==="failed"||run.status==="draft"&&!run.messageId)&&!run.archived&&<Button size="xs" disabled={!!busy||paused||excluded||!!(run.messageId&&deliveryById.get(run.messageId)?.deliveryUncertain)} onClick={()=>void act(run.id,async()=>{if(!await retryAiOutreach(run.id))useAppStore.getState().pushToast(t("aiOutreach.stale"),"info");})}>{t(run.status==="draft"?"aiOutreach.recheckDraft":run.messageId?"aiTasks.retrySend":"aiOutreach.retry")}</Button>}
+          {(run.status==="failed"||run.status==="draft"&&!run.messageId)&&!run.archived&&<Button size="xs" disabled={!!busy||paused||excluded||!!(run.messageId&&deliveryById.get(run.messageId)?.deliveryUncertain)} onClick={()=>void act(run.id,()=>retry(run.id))}>{t(run.status==="draft"?"aiOutreach.recheckDraft":run.messageId?"aiTasks.retrySend":"aiOutreach.retry")}</Button>}
           {pending(run)&&<Button size="xs" disabled={!!busy} onClick={()=>void act(run.id,()=>stopOutreachTask(run.id))}>{t("aiOutreach.stop")}</Button>}
           {run.recipient&&!excluded&&<Button size="xs" disabled={!!busy} onClick={()=>void act(run.id,async()=>{
             const state=useAppStore.getState(),key=recipientKey("",run.recipient!);
