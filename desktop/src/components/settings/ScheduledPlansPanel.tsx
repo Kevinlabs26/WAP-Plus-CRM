@@ -118,7 +118,9 @@ export function ScheduledPlansPanel({ filter, onFilterChange: setFilter }: { fil
             <div className="flex min-w-0 flex-1 items-start gap-2"><Avatar name={item.contactName||item.recipient} seed={item.contactId||item.recipient} src={contactsById.get(item.contactId)?.avatarFullUrl||contactsById.get(item.contactId)?.avatarUrl} size="sm" /><div className="min-w-0 flex-1"><p className="truncate text-xs text-zinc-300">{page * 50 + index + 1}. {item.contactName || item.recipient}</p><p className="truncate text-xs text-zinc-500">{item.recipient} · {item.accountId}</p><p className="text-xs text-zinc-500">{t(`planQueue.item.${item.status}` as TranslationKey)} {reason(item.error)}</p></div></div>
             <span className="text-xs text-zinc-500">{t("planQueue.stepProgress",{current:item.status==="sent"?planSteps(plan).length:Math.min(item.stepIndex||0,planSteps(plan).length),total:planSteps(plan).length})} {item.status==="sent"?t(`planQueue.receipt.${planItemReceipt(item,messagesById)}`):""}</span>
             {item.status === "pending" && !["done", "cancelled"].includes(plan.status) && <Button size="sm" disabled={busy} onClick={() => void run(() => updateScheduledPlan(plan.id, p => ({ ...p, items: p.items.map(i => i.id === item.id && i.status === "pending" ? { ...i, status: "cancelled" } : i) })))}>{t("planQueue.removeTarget")}</Button>}
-            {["failed", "unknown"].includes(item.status) && !item.retired && ["paused", "done"].includes(plan.status) && <Button size="sm" disabled={busy} onClick={() => void retry(plan, item.id)}>{t("planQueue.reviewRetry")}</Button>}
+            {["failed", "unknown"].includes(item.status) && !item.retired && ["paused", "done"].includes(plan.status) &&
+              !item.messageIds?.some(id => messagesById.get(id)?.waSendRejected) &&
+              <Button size="sm" disabled={busy} onClick={() => void retry(plan, item.id)}>{t("planQueue.reviewRetry")}</Button>}
           </div>)}
           <div className="flex justify-between text-xs text-zinc-500"><Button size="sm" disabled={!page} onClick={() => setItemPage(page - 1)}>‹</Button><span>{page + 1}/{Math.max(1, Math.ceil(plan.items.length / 50))}</span><Button size="sm" disabled={(page + 1) * 50 >= plan.items.length} onClick={() => setItemPage(page + 1)}>›</Button></div>
         </div>}
@@ -148,7 +150,9 @@ export function ScheduledPlansPanel({ filter, onFilterChange: setFilter }: { fil
     await run(async () => {
       await updateScheduledPlan(plan.id, p => !["paused", "done"].includes(p.status) ? p : { ...p, status: "paused", items: p.items.map(item => {
         if(item.id!==itemId||item.retired||!["unknown","failed"].includes(item.status))return item;
-        const message=useAppStore.getState().messages?.find(m=>m.id===item.messageId);
+        const messages = useAppStore.getState().messages;
+        if (item.messageIds?.some(id => messages.some(message => message.id === id && message.waSendRejected))) return item;
+        const message=messages.find(m=>m.id===item.messageId);
         const confirmed = reconcileScheduledPlanReceipt(p, item, message);
         if (confirmed !== item) return confirmed;
         return {...item,status:"pending",messageId:undefined,error:undefined};

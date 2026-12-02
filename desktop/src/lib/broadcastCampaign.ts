@@ -53,6 +53,7 @@ export function confirmedBroadcastMessage(campaign: BroadcastCampaign, item: Bro
   if (!message || message.id !== item.messageId || message.direction !== "out") return;
   const sender = campaign.channelId === "android_bridge" ? message.deviceId : message.accountId || message.deviceId;
   if (sender !== (item.accountId || campaign.accountId)) return;
+  if (message.waSendRejected || message.deliveryUncertain) return;
   if (["sent", "server", "delivered", "read", "played"].includes(message.deliveryStatus || "")) return message;
 }
 

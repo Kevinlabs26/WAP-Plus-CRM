@@ -153,7 +153,7 @@ export function CampaignRunPanel({
             : it.status === "pending" && SEND_GATED_CODES.has(it.errorCode || "") ? "blocked"
               : it.status === "pending" && (it.error || it.errorCode) ? "attention" : null;
           const statusLabel = it.status === "sent"
-            ? t(`planQueue.receipt.${planItemReceipt({status:"sent",messageId:it.messageId},messagesById)}`)
+            ? t(`planQueue.receipt.${planItemReceipt({status:"sent",messageId:it.messageId,accountId:it.accountId || c.accountId,recipient:it.phoneE164},messagesById)}`)
             : it.status === "failed" && uncertain ? t("broadcast.run.item.uncertain")
               : attentionKind ? t(`broadcast.run.item.${attentionKind}`)
                 : t(ITEM_STATUS_LABELS[it.status] || "broadcast.run.item.pending");

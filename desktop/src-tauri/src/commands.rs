@@ -1215,11 +1215,11 @@ pub fn db_update_message_acks(
     state: State<'_, DbState>,
     items: Vec<serde_json::Value>,
     account_id: String,
-) -> Result<(), String> {
+) -> Result<Vec<serde_json::Value>, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
-    db::update_message_acks(&conn, &items, &account_id)?;
+    let batch_messages = db::update_message_acks(&conn, &items, &account_id)?;
     CHAT_HISTORY_CHANGED.notify_one();
-    Ok(())
+    Ok(batch_messages)
 }
 
 #[tauri::command(async)]

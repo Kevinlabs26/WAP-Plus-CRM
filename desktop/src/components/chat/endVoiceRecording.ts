@@ -97,10 +97,11 @@ export async function finishVoiceRecording(
         })
     );
     if (msgId) {
+      const {id, jid} = raw;
       deps.updateMessageDelivery(msgId, {
         deliveryStatus: "sent",
-        waMessageId:
-          raw && typeof raw.id === "string" ? raw.id : undefined,
+        waMessageId: id,
+        ...(id && jid ? {waKey: { id, remoteJid: jid, fromMe: true }} : {}),
         lastError: undefined,
       });
     }

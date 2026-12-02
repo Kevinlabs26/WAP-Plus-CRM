@@ -67,8 +67,9 @@ test('a folder send receipt records the sender on the original folder chat witho
     const contact = { id: 'lead', name: 'New contact', phone: '+12025550100', accountId: 'a' };
     const chat = { id: 'chat-lead', contactId: contact.id, accountId: 'a', phoneId: 'a', hasMessageHistory: false, lastMessage: '', unread: 0 };
     const h = groupStore([contact], [chat]);
-    const id = h.state.enqueueOutgoingMessage({ chatId: chat.id, accountId: 'b', body: 'Hello', systemKind: 'scheduled_plan' });
-    await h.state.ingestBridgeEvents([{ type: 'messages.ack', accountId: 'b', payload: { items: [{ id, ack: 'delivered' }] } }]);
+    const id = h.state.enqueueOutgoingMessage({ chatId: chat.id, accountId: 'b', phoneE164:contact.phone, body: 'Hello', systemKind: 'scheduled_plan' });
+    h.state.updateMessageDelivery(id, { waMessageId: 'remote-id' });
+    await h.state.ingestBridgeEvents([{ type: 'messages.ack', accountId: 'b', payload: { items: [{ id:'remote-id', ack:'delivered', fromMe:true, remoteJid:'12025550100@s.whatsapp.net' }] } }]);
     assert.equal(h.state.messages[0].deliveryStatus, 'delivered');
     assert.equal(h.state.chats[0].hasMessageHistory, false);
     assert.equal(h.state.chats[0].lastSuccessfulOutgoing?.accountId, 'b');

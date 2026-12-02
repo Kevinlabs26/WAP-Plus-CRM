@@ -65,6 +65,26 @@ test('exact protocol identities repair old local times and media even when capti
  assert.equal(bag.messages[2].sentAt,time('19'),'enrichment without a protocol timestamp must not use event arrival time');
 });
 
+test('history upgrades the matching voice from one check to two across confirmed addresses',()=>{
+ const {bag,sync}=setup();
+ const key={id:'voice',remoteJid:peer.jid,fromMe:true};
+ const voice={id:'voice',body:'[语音]',mediaType:'audio',mediaPtt:true,sentAt:time('14'),waKey:key};
+ sync([voice,{...voice,id:'another-voice',waKey:{...key,id:'another-voice'}}]);
+ const chat=bag.messages.find(m=>m.waMessageId==='voice');
+ assert.equal(chat.deliveryStatus,'sent');
+ const lid='123456789012345@lid';
+ const history={...voice,jid:lid,channelAddress:lid,waKey:{...key,remoteJid:lid,remoteJidAlt:peer.jid},waReceiptStatus:'delivered'};
+ sync([history]);
+ assert.equal(bag.messages.length,2);
+ const delivered=bag.messages.find(m=>m.waMessageId==='voice');
+ assert.equal(delivered.id,chat.id);
+ assert.equal(delivered.deliveryStatus,'delivered');
+ assert.equal(delivered.waReceiptStatus,'delivered');
+ assert.equal(bag.messages.find(m=>m.waMessageId==='another-voice').deliveryStatus,'sent');
+ sync([{...history,waReceiptStatus:undefined}]);
+ assert.equal(bag.messages.find(m=>m.waMessageId==='voice').deliveryStatus,'delivered');
+});
+
 test('unbound optimistic messages match their own media type and cannot steal another protocol ID',()=>{
  const {bag,sync}=setup();sync([{id:'seed',body:'seed',sentAt:time('10')}]);const base=bag.messages[0];
  bag.messages=[{...base,id:'msg-text',waMessageId:undefined,waKey:undefined,body:'Caption',sentAt:time('19'),mediaType:undefined,deliveryStatus:'pending'},

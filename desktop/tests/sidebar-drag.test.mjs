@@ -62,7 +62,7 @@ function fixture() {
   const render=()=>{cursor=0;const value=useChatFolderDrag({chatFolders:dragStore.settings.chatFolders});while(effects.length)effects.shift()();return value;};
   render();
   return {moves,toasts,reorders,folderMoves,frames,scroller,render,event,dispatch,
-    target(id,{header=false}={}) {const element={dataset:{chatFolderDrop:id,...(header?{folderReorderTarget:id}:{})},getBoundingClientRect:()=>({top:250,height:40})};
+    target(id,{header=false}={}) {const element={dataset:{chatFolderDrop:id,...(header?{folderReorderTarget:id}:{})},getBoundingClientRect:()=>({left:0,width:280,top:250,height:40})};
       hit=id?{closest:selector=>selector==="[data-chat-folder-drop]"||header?element:null}:null;},
     start(ids) {dispatch("pointerdown");render().startChatPointerDrag(event(),"one",ids);},
     move(extra={}) {return dispatch("pointermove",{clientY:260,...extra});},
@@ -132,11 +132,28 @@ test("other pointers cannot move or finish the active drag",()=>{
   finally {ui.close();}
 });
 
-test("folder reordering stays within the same parent and account scope",()=>{
+test("the right side gives a same-level insertion target and blocks other account scopes",()=>{
   const ui=fixture();try {
-    ui.render().startFolderPointerDrag(ui.event(),"a");ui.target("b",{header:true});ui.move({clientY:285});ui.up({clientY:285});assert.deepEqual(ui.reorders,[["a","b",true]]);
+    ui.render().startFolderPointerDrag(ui.event(),"a");ui.target("b",{header:true});
+    ui.move({clientX:240,clientY:265});
+    assert.deepEqual(ui.render().folderDrop,{id:"b",mode:"before"});assert.match(ui.render().dragHint,/同级.*前面/);
+    ui.move({clientX:240,clientY:275});
+    assert.deepEqual(ui.render().folderDrop,{id:"b",mode:"after"});assert.match(ui.render().dragHint,/同级.*后面/);
+    ui.up({clientX:240,clientY:275});assert.deepEqual(ui.reorders,[["a","b",true]]);assert.deepEqual(ui.folderMoves,[]);
     dragStore.settings.chatFolders[1].scope={type:"account",accountId:"wa-b"};ui.reorders.length=0;
     ui.render().startFolderPointerDrag(ui.event(),"a");ui.move();ui.up();assert.deepEqual(ui.reorders,[]);
+  }finally{ui.close();}
+});
+
+test("a header edge places a child alongside a root folder without choosing nesting",()=>{
+  const ui=fixture();try {
+    dragStore.settings.chatFolders[0].parentId="parent";
+    ui.render().startFolderPointerDrag(ui.event(),"a");ui.target("b",{header:true});
+    ui.move({clientY:252});
+    assert.deepEqual(ui.render().folderDrop,{id:"b",mode:"before"});
+    ui.up({clientY:252});
+    assert.deepEqual(ui.reorders,[["a","b",false]]);
+    assert.deepEqual(ui.folderMoves,[]);
   }finally{ui.close();}
 });
 
@@ -164,6 +181,11 @@ test("group headers and empty hints expose full drop zones; merged rows are drag
   const ui=fixture();try {
     const header=FolderHeaderRow({folderId:"b",name:"B",collapsed:false,depth:0,total:0,unread:0});
     assert.ok(nodes(header).some(n=>n.props["data-chat-folder-drop"]==="b"));
+    const inserting=FolderHeaderRow({folderId:"b",name:"B",collapsed:false,depth:0,total:0,unread:0,folderDropMode:"before"});
+    assert.equal(inserting.props["data-folder-reorder-target"],"b","the row padding remains a usable drop target");
+    const line=nodes(inserting).find(n=>n.props["data-folder-insertion"]==="before");
+    assert.match(line.props.className,/pointer-events-none.*top-0/);
+    assert.doesNotMatch(nodes(inserting).find(n=>n.props["data-chat-folder-drop"]==="b").props.className,/ring-brand\/60/);
     for(const folderId of ["b","__ungrouped"]) {
       const empty=SidebarSpecialItem({item:{kind:"folder_empty",folderId,dragging:true,dropActive:true}});
       assert.equal(empty.props["data-chat-folder-drop"],folderId);

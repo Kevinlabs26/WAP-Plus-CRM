@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useAppStore, type ChatFolder } from "@/store/appStore";
 import { useI18n } from "@/i18n";
-import { canMoveChatFolderToParent } from "@/store/chatFolderActions";
+import { canMoveChatFolderToParent, canPlaceChatFolderBeside } from "@/store/chatFolderActions";
 
-type FolderDrop = { id: string; mode: "inside" | "before" | "after" };
+export type FolderDropMode = "inside" | "before" | "after";
+type FolderDrop = { id: string; mode: FolderDropMode };
 
 type PointerDrag = {
   pointerId: number;
@@ -38,13 +39,12 @@ export function useChatFolderDrag({ chatFolders }: { chatFolders: ChatFolder[] }
       if (!source || !target || source.id === target.id || source.systemType || target.systemType) return null;
       const rect = element.getBoundingClientRect();
       const offset = (cur.y - rect.top) / rect.height;
-      if (offset >= 0.25 && offset <= 0.75) {
+      const overName = cur.x < rect.left + rect.width * 0.65;
+      if (overName && offset >= 0.3 && offset <= 0.7) {
         return canMoveChatFolderToParent(folders, source.id, target.id) ? { id: target.id, mode: "inside" } : null;
       }
-      return source.parentId === target.parentId
-        && source.scope?.type === target.scope?.type
-        && (source.scope?.type !== "account" || (target.scope?.type === "account" && source.scope.accountId === target.scope.accountId))
-        ? { id: target.id, mode: offset < 0.25 ? "before" : "after" } : null;
+      return canPlaceChatFolderBeside(folders, source, target)
+        ? { id: target.id, mode: offset < 0.5 ? "before" : "after" } : null;
     };
     const updateTarget = (cur: PointerDrag) => {
       const element = atPoint(cur);
@@ -171,11 +171,13 @@ export function useChatFolderDrag({ chatFolders }: { chatFolders: ChatFolder[] }
     dragChatId: drag?.kind === "chat" ? drag.chatId : null,
     dragFolderId: drag?.kind === "folder" ? drag.folderId : null,
     dropTarget,
-    folderDropTarget: folderDrop?.id ?? null,
+    folderDrop,
     dragHint: drag?.kind === "chat" ? dropTarget === "__ungrouped" ? t("folder.moveOut")
       : targetName ? t("folder.dropInto", { name: targetName }) : t("folder.dragHelp")
-      : drag?.kind === "folder" ? folderDrop?.mode === "inside" && folderTargetName
-        ? t("folder.dropInto", { name: folderTargetName }) : t("folder.dragOrder") : null,
+      : drag?.kind === "folder" ? folderDrop && folderTargetName
+        ? t(folderDrop.mode === "inside" ? "folder.dropInto" : folderDrop.mode === "before" ? "folder.dropBefore" : "folder.dropAfter",
+            { name: folderTargetName })
+        : t("folder.dragOrder") : null,
     startChatPointerDrag: (e: ReactPointerEvent, chatId: string, memberChatIds?: string[]) =>
       start(e, { kind: "chat", chatId, chatIds: [...new Set(memberChatIds?.length ? memberChatIds : [chatId])] }),
     startFolderPointerDrag: (e: ReactPointerEvent, folderId: string) => start(e, { kind: "folder", folderId }),

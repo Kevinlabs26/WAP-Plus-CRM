@@ -141,11 +141,14 @@ export async function retryMessage({
                     : Promise.reject(new Error(translateCurrent("runtime.mediaRetryUnsupported")))
       );
       if (!raw) throw new Error(translateCurrent("runtime.mediaRetryUnsupported"));
+      const remoteId = "id" in raw && typeof raw.id === "string" ? raw.id : undefined;
+      const remoteJid = "jid" in raw && typeof raw.jid === "string" ? raw.jid : undefined;
       updateMessageDelivery(id, {
         deliveryStatus: "sent",
         mediaUpload: undefined,
-        waMessageId:
-          "id" in raw && typeof raw.id === "string" ? raw.id : undefined,
+        waMessageId: remoteId,
+        waSendRejected: undefined,
+        ...(remoteId && remoteJid ? {waKey: { id: remoteId, remoteJid, fromMe: true }} : {}),
         lastError: undefined,
       });
       pushToast(translateCurrent("runtime.mediaResent"), "success");

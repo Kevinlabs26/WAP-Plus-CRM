@@ -4,6 +4,8 @@ import { rm, stat, rename } from "node:fs/promises";
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  getBinaryNodeChildren,
+  jidNormalizedUser,
   proto,
 } from "baileys";
 import { useEncryptedMultiFileAuthState } from "./encryptedAuthState.mjs";
@@ -28,6 +30,8 @@ import {
 } from "./jidUtils.mjs";
 import { buildPresencePush } from "./presenceHandler.mjs";
 import { startBaileysHttpServer } from "./httpServer.mjs";
+import { sendWithAcknowledgement, sendRejectionCode, sendRejectionReason } from "./sendAcknowledgement.mjs";
+import { createRecentRecipientReceipts, directReceiptAlternate, strongerReceipt } from "./deliveryReceipts.mjs";
 import { createGroupService } from "./groupService.mjs";
 import { createGroupWriteService } from "./groupWriteService.mjs";
 import { attachGroupParticipantEvents, liveGroupJoin } from "./groupEvents.mjs";
@@ -126,6 +130,7 @@ const contacts = new Map();
 // ponytail: runtime cache only; SQLite owns full CRM history, so cap this map
 // to prevent full-history sync from growing the sidecar indefinitely.
 const messages = new BoundedMessageMap(20_000);
+const recentRecipientReceipts = createRecentRecipientReceipts();
 const labels = new Map();
 const chatLabelIds = new Map();
 const products = new Map();
@@ -401,6 +406,7 @@ const {
 } = createMessageIngest({
   contacts,
   messages,
+  recentRecipientReceipts,
   isSelfJid,
   upsertContact,
   mergeHumanName,
@@ -419,7 +425,9 @@ function recoverChatLastMessages(chats, source) {
   const recovered = [];
   for (const raw of extractChatLastMessages(chats)) {
     const id = raw.key.id;
-    const item = messages.get(id) || ingestMessage(raw);
+    const cached = messages.get(id);
+    const item = raw.status >= proto.WebMessageInfo.Status.DELIVERY_ACK || raw.userReceipt?.length
+      ? ingestMessage(raw) || cached : cached || ingestMessage(raw);
     if (item) recovered.push(item);
   }
   if (recovered.length) {
@@ -1313,18 +1321,21 @@ async function connectInternal(opts = {}) {
           edits.push({ id: key.id, remoteJid: key.remoteJid, fromMe: Boolean(key.fromMe), body: body.slice(0, 20_000), editedAt });
         }
         const st = u?.update?.status;
-        if (!key?.id || st == null) continue;
-        let ack = "sent";
-        if (st >= 5) ack = "played";
-        else if (st >= 4) ack = "read";
-        else if (st >= 3) ack = "delivered";
-        else if (st >= 2) ack = "server";
+        if (!key?.id || !key.remoteJid || key.fromMe !== true) continue;
+        const status = proto.WebMessageInfo.Status;
+        const ack = {
+          [status.ERROR]: "failed",
+          [status.SERVER_ACK]: "server",
+        }[st];
+        if (!ack) continue;
+        const rejectionCode = sendRejectionCode(u.update.messageStubParameters?.[0]);
         items.push({
           id: key.id,
-          remoteJid: key.remoteJid,
-          fromMe: Boolean(key.fromMe),
+          remoteJid: jidNormalizedUser(key.remoteJid),
+          fromMe: true,
           status: st,
           ack,
+          ...(ack === "failed" ? { rejectionCode, error: sendRejectionReason(rejectionCode) } : {}),
         });
       }
       if (edits.length) push("messages.edit", { items: edits });
@@ -1333,28 +1344,41 @@ async function connectInternal(opts = {}) {
       }
     });
 
-    sock.ev.on("message-receipt.update", (updates) => {
-      if (!Array.isArray(updates) || !updates.length) return;
-      const items = [];
-      for (const u of updates) {
-        const key = u?.key;
-        const receipt = u?.receipt;
-        if (!key?.id) continue;
-        // receipt 可能含 receiptTimestamp / readTimestamp
-        let ack = "";
-        if (receipt?.playedTimestamp != null) ack = "played";
-        else if (receipt?.readTimestamp != null) ack = "read";
-        else if (receipt?.receiptTimestamp != null) ack = "delivered";
-        if (!ack) continue;
-        items.push({
-          id: key.id,
-          remoteJid: key.remoteJid,
-          fromMe: Boolean(key.fromMe),
-          ack,
+    // Raw receipts distinguish recipient delivery from sender and read-self updates.
+    sock.ws.on("CB:receipt", async node => {
+      const { id, from, type, participant, recipient } = node.attrs;
+      if (!id || !from || recipient || isSelfJid(participant || from)) return;
+      if (isIgnoredJid(from) || (from.endsWith("@g.us") && !participant)) return;
+      const ack = type === undefined ? "delivered" : type === "read" ? "read" : type === "played" ? "played" : "";
+      if (!ack) return;
+      const remoteJid = jidNormalizedUser(from);
+      if (!remoteJid) return;
+      const ids = [id, ...getBinaryNodeChildren(node.content?.[0], "item").map(child => child.attrs.id).filter(Boolean)];
+      const publish = (recipient, messageIds) => {
+        const items = messageIds.map(id => {
+          const verified = recentRecipientReceipts.remember(recipient, id, ack);
+          const cached = messages.get(id);
+          if (cached?.waKey?.fromMe === true &&
+              [cached.waKey.remoteJid, cached.waKey.remoteJidAlt].some(jid => jidNormalizedUser(jid) === recipient)) {
+            cached.waReceiptStatus = strongerReceipt(cached.waReceiptStatus, verified);
+          }
+          return { id, remoteJid: recipient, fromMe: true, ack: verified };
         });
-      }
-      if (items.length) {
         push("messages.ack", { items, source: "receipt" });
+      };
+      publish(remoteJid, ids);
+      if (from.endsWith("@g.us")) return;
+      try {
+        // Reverse LID lookup reads this account's existing protocol mapping without a network request.
+        const lid = remoteJid.endsWith("@lid") ? remoteJid
+          : jidNormalizedUser(contacts.get(remoteJid)?.lidJid || messages.get(id)?.waKey?.remoteJid);
+        if (!lid.endsWith("@lid")) return;
+        const pn = jidNormalizedUser(await resolvePnJid(lid));
+        if (myGen !== connectGeneration) return;
+        const alternate = directReceiptAlternate(remoteJid, lid === remoteJid ? pn : pn === remoteJid ? lid : undefined);
+        if (alternate && !isSelfJid(alternate)) publish(alternate, ids);
+      } catch {
+        // The directly matched receipt already reached the desktop.
       }
     });
 
@@ -1493,6 +1517,7 @@ function resolveSendJid(address) {
   const addr = String(address || "").trim();
   if (!addr) return Promise.resolve("");
   if (addr.endsWith("@g.us")) return Promise.resolve(addr);
+  if (/^\+[1-9]\d{6,14}$/.test(addr)) return Promise.resolve(`${addr.slice(1)}@s.whatsapp.net`);
   if (
     addr.includes("@lid") ||
     (!addr.includes("@") &&
@@ -1724,6 +1749,7 @@ function getHttpDeps() {
     fetchAvatarForJids,
     selfJidCandidates,
     resolveSendJid,
+    sendMessage: (jid, content, options) => sendWithAcknowledgement(socket, jid, content, options),
     requestPairingCode,
     checkWhatsAppNumbers,
     getPrivacySettings,

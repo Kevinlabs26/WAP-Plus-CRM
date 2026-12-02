@@ -44,6 +44,7 @@ export const activePlanStep = (plan: ScheduledPlan, item: ScheduledPlanItem) => 
 export function reconcileScheduledPlanReceipt(plan: ScheduledPlan, item: ScheduledPlanItem, message?: Message): ScheduledPlanItem {
   if (!message || message.id !== item.messageId || message.accountId !== item.accountId ||
       message.direction !== "out" || !["sent", "server", "delivered", "read", "played"].includes(message.deliveryStatus || "") ||
+      message.waSendRejected || message.deliveryUncertain || (item.status === "unknown" && message.deliveryStatus === "sent") ||
       !["sending", "failed", "unknown"].includes(item.status)) return item;
   const stepIndex = (item.stepIndex || 0) + 1;
   const complete = stepIndex >= planSteps(plan).length;

@@ -232,6 +232,14 @@ export async function request<T>(
             `Baileys HTTP ${response.status}`
         );
         (error as Error & { status?: number }).status = response.status;
+        if (isSendRequest && (data.code === "wa_send_rejected" || data.code === "baileys_delivery_unknown")) {
+          Object.assign(error, {
+            code: data.code,
+            rejectionCode: data.rejectionCode,
+            remoteId: data.id,
+            remoteJid: data.jid,
+          });
+        }
         if (path === "/message/media" && typeof data.retryable === "boolean") {
           (error as Error & { retryable?: boolean }).retryable = data.retryable;
         }

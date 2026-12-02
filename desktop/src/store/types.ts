@@ -212,6 +212,7 @@ export interface AppState extends PersistSlice {
       Pick<
         Message,
         | "deliveryStatus"
+        | "waSendRejected"
         | "lastError"
         | "deliveryUncertain"
         | "retryCount"

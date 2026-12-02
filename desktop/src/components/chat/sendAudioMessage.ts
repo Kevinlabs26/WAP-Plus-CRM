@@ -117,12 +117,12 @@ export async function sendAudioMessage(
         );
     if (msgId) {
       if (deps.isBaileys) {
+        const id = raw && "id" in raw && typeof raw.id === "string" ? raw.id : undefined;
+        const jid = raw && "jid" in raw && typeof raw.jid === "string" ? raw.jid : undefined;
         deps.updateMessageDelivery(msgId, {
           deliveryStatus: "sent",
-          waMessageId:
-            raw && "id" in raw && typeof raw.id === "string"
-              ? raw.id
-              : undefined,
+          waMessageId: id,
+          ...(id && jid ? {waKey: { id, remoteJid: jid, fromMe: true }} : {}),
           lastError: undefined,
         });
       } else {

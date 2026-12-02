@@ -64,15 +64,21 @@ export function folderMembershipPatch(
   };
 }
 
+function sameFolderScope(source: SettingsChatFolder, target: SettingsChatFolder): boolean {
+  return source.scope?.type === target.scope?.type &&
+    (source.scope?.type !== "account" ||
+      (target.scope?.type === "account" && source.scope.accountId === target.scope.accountId));
+}
+
 export function canMoveChatFolderToParent(
   folders: readonly SettingsChatFolder[],
   folderId: string,
-  parentId: string
+  parentId?: string
 ): boolean {
   const byId = new Map(folders.map((folder) => [folder.id, folder]));
   const source = byId.get(folderId);
-  const parent = byId.get(parentId);
-  if (!source || !parent || source.id === parent.id || source.parentId === parent.id) return false;
+  const parent = parentId ? byId.get(parentId) : undefined;
+  if (!source || (parentId && !parent) || source.parentId === parentId) return false;
 
   const isInLeadTree = (folder: SettingsChatFolder) => {
     const seen = new Set<string>();
@@ -84,10 +90,7 @@ export function canMoveChatFolderToParent(
     }
     return false;
   };
-  if (isInLeadTree(source) || isInLeadTree(parent)) return false;
-  if (source.scope?.type !== parent.scope?.type ||
-    (source.scope?.type === "account" &&
-      (parent.scope?.type !== "account" || source.scope.accountId !== parent.scope.accountId))) return false;
+  if (isInLeadTree(source) || (parent && (isInLeadTree(parent) || !sameFolderScope(source, parent)))) return false;
 
   const seen = new Set<string>();
   let current: SettingsChatFolder | undefined = parent;
@@ -97,6 +100,16 @@ export function canMoveChatFolderToParent(
     current = current.parentId ? byId.get(current.parentId) : undefined;
   }
   return true;
+}
+
+export function canPlaceChatFolderBeside(
+  folders: readonly SettingsChatFolder[],
+  source: SettingsChatFolder,
+  target: SettingsChatFolder
+): boolean {
+  return source.id !== target.id && !source.systemType && !target.systemType &&
+    sameFolderScope(source, target) &&
+    (source.parentId === target.parentId || canMoveChatFolderToParent(folders, source.id, target.parentId));
 }
 
 export function createChatFolderActions({
@@ -246,43 +259,30 @@ export function createChatFolderActions({
       const folders = getSettings().chatFolders || [];
       const source = folders.find((folder) => folder.id === folderId);
       const target = folders.find((folder) => folder.id === targetFolderId);
-      if (!source || !target || source.systemType === "leadInbox" || target.systemType === "leadInbox" || source.parentId !== target.parentId) return;
+      if (!source || !target || !canPlaceChatFolderBeside(folders, source, target)) return;
 
+      const parentId = target.parentId;
       const siblings = folders
-        .filter(
-          (folder) =>
-            folder.parentId === source.parentId &&
-            folder.scope?.type === source.scope?.type &&
-            (folder.scope?.type !== "account" ||
-              folder.scope.accountId ===
-                (source.scope?.type === "account"
-                  ? source.scope.accountId
-                  : undefined))
-        )
+        .filter(folder => folder.id !== source.id && !folder.systemType &&
+          folder.parentId === parentId && sameFolderScope(folder, target))
         .sort((a, b) =>
-          source.parentId
+          parentId
             ? (b.sort || 0) - (a.sort || 0) || a.name.localeCompare(b.name, "zh")
             : (a.sort || 0) - (b.sort || 0) || a.name.localeCompare(b.name, "zh")
         );
-      const from = siblings.findIndex((folder) => folder.id === folderId);
       const to = siblings.findIndex((folder) => folder.id === targetFolderId);
-      if (from < 0 || to < 0) return;
-      const [moved] = siblings.splice(from, 1);
-      siblings.splice(
-        Math.max(0, to + (after ? 1 : 0) - (from < to ? 1 : 0)),
-        0,
-        moved!
-      );
+      if (to < 0) return;
+      siblings.splice(to + (after ? 1 : 0), 0, source);
       const sortById = new Map(
         siblings.map((folder, index) => [
           folder.id,
-          source.parentId ? siblings.length - index : index,
+          parentId ? siblings.length - index : index,
         ])
       );
       updateSettings({
         chatFolders: folders.map((folder) =>
           sortById.has(folder.id)
-            ? { ...folder, sort: sortById.get(folder.id)! }
+            ? { ...folder, ...(folder.id === folderId ? { parentId } : {}), sort: sortById.get(folder.id)! }
             : folder
         ),
       });

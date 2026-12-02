@@ -13,6 +13,7 @@ import {
   deliveryAckRank,
   ingestObject,
   ingestString,
+  receiptRecipient,
 } from "./bridgeIngestHelpers";
 import { noteTrendMessage } from "./trendBuckets";
 import { parseMessageItem } from "./parseMessageItem";
@@ -81,9 +82,11 @@ function shallowMessageSame(a: Message, b: Message): boolean {
     a.systemParticipants?.join(",") === b.systemParticipants?.join(",") &&
     a.waKey?.id === b.waKey?.id &&
     a.waKey?.remoteJid === b.waKey?.remoteJid &&
+    a.waKey?.remoteJidAlt === b.waKey?.remoteJidAlt &&
     a.waKey?.fromMe === b.waKey?.fromMe &&
     a.waKey?.participant === b.waKey?.participant &&
     a.deliveryStatus === b.deliveryStatus &&
+    a.waReceiptStatus === b.waReceiptStatus &&
     (a.mentionedJids === b.mentionedJids || Boolean(a.mentionedJids && b.mentionedJids &&
       a.mentionedJids.length === b.mentionedJids.length &&
       a.mentionedJids.every((jid, index) => jid === b.mentionedJids![index]))) &&
@@ -272,6 +275,7 @@ export function applyMessagesSync(opts: {
         senderAvatarUrl,
         quoted,
         waKey,
+        waReceiptStatus,
         systemKind,
         systemAction,
         systemParticipants,
@@ -281,6 +285,17 @@ export function applyMessagesSync(opts: {
       } = parsed;
       const isGroup = groupHint || contact.isGroup === true;
 
+      const addresses = [waKey?.remoteJid, waKey?.remoteJidAlt].map(receiptRecipient).filter(Boolean);
+      const matchesRecipient = (message: Message) => {
+        const address = message.waKey?.remoteJid || message.groupJid || message.phoneE164;
+        if (!message.waKey?.remoteJid && !waReceiptStatus || !addresses.length) return true;
+        return [address, message.waKey?.remoteJidAlt].some(value => addresses.includes(receiptRecipient(value)));
+      };
+      const verifiedReceipt = (prev: Message) => {
+        if (!waReceiptStatus || deliveryAckRank(prev.waReceiptStatus) >= deliveryAckRank(waReceiptStatus)) return {};
+        return { waReceiptStatus, deliveryStatus: waReceiptStatus, waSendRejected: undefined,
+          lastError: undefined, deliveryUncertain: false, nextAttemptAt: undefined };
+      };
       const mergeDetails = (prev: Message): Message => ({
         ...prev,
         accountPhoneE164: opts.accountPhoneE164 || prev.accountPhoneE164,
@@ -324,10 +339,11 @@ export function applyMessagesSync(opts: {
         // enrich 禁止把 delivered/read 打回 sent
         deliveryStatus:
           direction === "out"
-            ? deliveryAckRank(prev.deliveryStatus) >= deliveryAckRank("sent")
+            ? prev.waSendRejected || prev.deliveryUncertain || deliveryAckRank(prev.deliveryStatus) >= deliveryAckRank("sent")
               ? prev.deliveryStatus
               : "sent"
             : prev.deliveryStatus,
+        ...verifiedReceipt(prev),
       });
 
       // 出站回声：优先并回「当前选中会话」的乐观气泡，避免 WA 把回执挂到「自己/E」上拆会话
@@ -358,6 +374,8 @@ export function applyMessagesSync(opts: {
           // 两者都代表同一个 WhatsApp 协议消息，必须优先合并回本地气泡。
           const exactId =
             !!waId && (m.waMessageId === waId || m.waKey?.id === waId || m.id === waId || m.id === localMessageId);
+          if (waReceiptStatus && (!exactId || mOwner !== deviceId)) continue;
+          if (exactId && !matchesRecipient(m)) continue;
           if (!exactId) {
             // A known protocol ID belongs to one message, even when captions or timestamps match.
             if (m.waMessageId || m.waKey?.id || !String(m.id).startsWith("msg-")) continue;
@@ -413,15 +431,16 @@ export function applyMessagesSync(opts: {
             accountPhoneE164: opts.accountPhoneE164 || prev.accountPhoneE164,
             // 回声只保证至少 sent，不降级已 delivered/read
             deliveryStatus:
-              deliveryAckRank(prev.deliveryStatus) >= deliveryAckRank("sent")
+              prev.waSendRejected || prev.deliveryUncertain || deliveryAckRank(prev.deliveryStatus) >= deliveryAckRank("sent")
                 ? prev.deliveryStatus
                 : "sent",
-            lastError: undefined,
+            lastError: prev.waSendRejected || prev.deliveryUncertain ? prev.lastError : undefined,
             nextAttemptAt: undefined,
             contactId: keepContactId,
             chatId: keepChatId,
             accountId: prev.accountId || deviceId,
             deviceId: prev.deviceId || deviceId,
+            ...verifiedReceipt(prev),
           };
           indexSyncedMessage(syncIndex, messages[localIdx]!, localIdx, prev);
           const chatIndex = chatLookup.idx(chats, keepChatId);
@@ -496,7 +515,8 @@ export function applyMessagesSync(opts: {
         if (at == null) continue;
         const cand = messages[at];
         const owner = cand?.accountId || cand?.deviceId;
-        if (cand && cand.chatId === chatId && (!owner || owner === deviceId)) {
+        if (cand && cand.direction === direction && cand.chatId === chatId &&
+            (owner === deviceId || !owner && !waReceiptStatus) && matchesRecipient(cand)) {
           existingIdx = at;
           break;
         }
@@ -536,7 +556,8 @@ export function applyMessagesSync(opts: {
         accountPhoneE164: opts.accountPhoneE164,
         body,
         sentAt,
-        deliveryStatus: direction === "out" ? "sent" : undefined,
+        deliveryStatus: direction === "out" ? waReceiptStatus || "sent" : undefined,
+        waReceiptStatus,
         waMessageId: waId,
         waKey,
         contactId: contact.id,

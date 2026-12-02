@@ -1067,7 +1067,7 @@ export function PhoneSidebar() {
     dragChatId,
     dropTarget,
     dragFolderId,
-    folderDropTarget,
+    folderDrop,
     dragHint,
     startChatPointerDrag,
     startFolderPointerDrag,
@@ -1825,7 +1825,7 @@ export function PhoneSidebar() {
                       unread={it.unread}
                       containsSelected={it.containsSelected}
                       dropActive={dropTarget === folder.id}
-                      folderDropActive={folderDropTarget === folder.id}
+                      folderDropMode={folderDrop?.id === folder.id ? folderDrop.mode : undefined}
                       dragging={dragFolderId === folder.id}
                       onToggle={() => toggleChatFolderCollapsed(folder.id)}
                       onStartDrag={(event) =>

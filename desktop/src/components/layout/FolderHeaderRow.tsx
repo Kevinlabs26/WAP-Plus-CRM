@@ -31,6 +31,7 @@ import { canMoveChatFolderToParent } from "@/store/chatFolderActions";
 import { useShallow } from "zustand/react/shallow";
 import { DEFAULT_SHEET_ID, refreshSheets, sheetConnections, useGoogleSheets } from "@/lib/googleSheets";
 import { activeFolderSheetIds } from "@/lib/folderSheetBinding";
+import type { FolderDropMode } from "./useChatFolderDrag";
 
 type FolderHeaderRowProps = {
   folderId: string;
@@ -43,7 +44,7 @@ type FolderHeaderRowProps = {
   unread: number;
   containsSelected?: boolean;
   dropActive: boolean;
-  folderDropActive: boolean;
+  folderDropMode?: FolderDropMode;
   dragging: boolean;
   fixedPosition?: boolean;
   isLeadInbox?: boolean;
@@ -83,7 +84,7 @@ export function FolderHeaderRow({
   unread,
   containsSelected = false,
   dropActive,
-  folderDropActive,
+  folderDropMode,
   dragging,
   fixedPosition = false,
   isLeadInbox = false,
@@ -266,14 +267,25 @@ export function FolderHeaderRow({
     "flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-200 hover:bg-zinc-800";
 
   return (
-    <div className="mb-0.5 px-1" style={{ marginLeft: Math.min(depth, 6) * 12 }}>
+    <div
+      data-folder-reorder-target={fixedPosition ? undefined : folderId}
+      className="relative px-1 pb-0.5"
+      style={{ marginLeft: Math.min(depth, 6) * 12 }}
+    >
+      {(folderDropMode === "before" || folderDropMode === "after") && (
+        <span
+          aria-hidden="true"
+          data-folder-insertion={folderDropMode}
+          className={cn("pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-full bg-brand",
+            folderDropMode === "before" ? "top-0" : "bottom-0")}
+        />
+      )}
       <div
         data-chat-folder-drop={folderId}
-        data-folder-reorder-target={fixedPosition ? undefined : folderId}
         className={cn(
           "group/folder flex items-center gap-0.5 rounded-md px-1 py-1.5 transition-colors hover:bg-zinc-900/80",
           dropActive && "bg-brand/10 ring-1 ring-brand/40",
-          folderDropActive && "bg-brand/15 ring-1 ring-brand/60"
+          folderDropMode === "inside" && "bg-brand/15 ring-1 ring-brand/60"
         )}
         style={{ backgroundColor: folderBackground(appearanceColor,appearanceDepth),paddingTop:folderRowPadding(rowDensity),paddingBottom:folderRowPadding(rowDensity) }}
         onContextMenu={(event) => {

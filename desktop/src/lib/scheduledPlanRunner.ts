@@ -1,7 +1,7 @@
 import { activePlanStep, inQuietHours, planSteps, reconcileScheduledPlanReceipt, scheduledPlanCanTakeTurn, scheduledPlanOrder, SCHEDULED_START_GRACE_MS, type ScheduledPlan, type ScheduledPlanItem } from "./scheduledPlans";
 import type { Message } from "../types/crm";
 
-export type ScheduledPlanSendResult = { ok: boolean; error?: string; message?: string; retryAfterMs?: number; uncertain?: boolean; remoteId?: string; deferredForLock?: boolean };
+export type ScheduledPlanSendResult = { ok: boolean; error?: string; message?: string; retryAfterMs?: number; uncertain?: boolean; remoteId?: string; remoteJid?: string; deferredForLock?: boolean };
 type Dependencies = {
   plans: () => ScheduledPlan[];
   ready: () => boolean;
@@ -32,16 +32,26 @@ export function createScheduledPlanRunner(deps: Dependencies) {
   let receiptSource: Message[] | undefined;
   let receipts = new Map<string, Message>();
   const reconcile = (plan: ScheduledPlan) => {
+    const messages = deps.messages?.();
+    if (messages !== receiptSource) {
+      receiptSource = messages;
+      receipts = new Map(messages?.map(message => [message.id, message]));
+    }
     const items = plan.items.map(item => {
-      if (!item.messageId || !["sending", "failed", "unknown"].includes(item.status)) return item;
-      const messages = deps.messages?.();
-      if (messages !== receiptSource) {
-        receiptSource = messages;
-        receipts = new Map(messages?.map(message => [message.id, message]));
+      if (!item.messageId && !item.messageIds?.length) return item;
+      const last = item.messageId ? receipts.get(item.messageId) : undefined;
+      const rejected = [...item.messageIds || [], ...item.messageId ? [item.messageId] : []]
+        .map(id => receipts.get(id)).find(message => message?.waSendRejected &&
+          message.accountId === item.accountId && message.chatId === item.chatId);
+      if (rejected && item.status !== "cancelled") {
+        const error = rejected.lastError || "WhatsApp 拒绝消息";
+        return item.status === "failed" && item.error === error ? item : { ...item, status: "failed" as const, error };
       }
-      return reconcileScheduledPlanReceipt(plan, item, receipts.get(item.messageId));
+      return reconcileScheduledPlanReceipt(plan, item, last);
     });
     if (items.every((item, i) => item === plan.items[i])) return plan;
+    const rejected = items.find((item, i) => item !== plan.items[i] && item.status === "failed");
+    if (rejected) return { ...plan, items, status: plan.status === "running" ? "paused" as const : plan.status, error: rejected.error };
     if (plan.status === "paused" && items.every(item => item.status === "sent" || item.status === "cancelled")) {
       return { ...plan, items, status: "done" as const, error: undefined };
     }

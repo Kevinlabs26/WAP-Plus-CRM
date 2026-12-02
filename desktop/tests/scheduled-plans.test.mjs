@@ -125,6 +125,19 @@ test('an unknown middle step pauses without replaying already completed steps af
  h.advance(60000);await h.runner.tick();assert.equal(attempts,2);
 });
 
+test("a late rejection changes a submitted step to failed without sending again", async () => {
+  const target = { ...item("1"), status: "sent", messageId: "out", messageIds: ["out"], stepIndex: 1 };
+  const h = harness([plan("submitted", [target], { status: "done" })], {
+    messages: () => [{ id:"out", accountId:target.accountId, chatId:target.chatId, direction:"out",
+      deliveryStatus:"failed", waSendRejected:true, lastError:"WhatsApp 拒绝消息（479）" }],
+    send: async () => assert.fail("a rejected message must not be sent again"),
+  });
+  await h.runner.tick();
+  assert.equal(h.plans[0].status,"done");
+  assert.equal(h.plans[0].items[0].status,"failed");
+  assert.match(h.plans[0].items[0].error,/479/);
+});
+
 test("late receipts advance one matching step without resuming the paused plan or replaying that step", async () => {
   const first = { ...item("1"), status: "unknown", messageId: "first-out" };
   const receipt = { id: "first-out", accountId: "b", direction: "out", deliveryStatus: "delivered", sentAt: iso(origin) };

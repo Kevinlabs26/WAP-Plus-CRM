@@ -105,7 +105,7 @@ async function sendBroadcastMedia(opts: {
       const previousId=latest.broadcastCampaigns.find(c=>c.id===campaign.id)?.items.find(i=>i.id===item.id)?.messageId;
       if (previousId && confirmedBroadcastMessage(campaign,{...item,messageId:previousId},latest.messages.find(m=>m.id===previousId))) return null;
       if(previousId&&latest.messages.some(m=>m.id===previousId&&m.systemKind==="broadcast_campaign"&&!isDeliveryUncertain(m)&&!["sent","server","delivered","read","played"].includes(m.deliveryStatus||""))){
-        latest.updateMessageDelivery(previousId,{deliveryStatus:"pending",lastError:undefined,deliveryUncertain:false});return previousId;
+        latest.updateMessageDelivery(previousId,{deliveryStatus:"pending",lastError:undefined,deliveryUncertain:false,waSendRejected:undefined,waMessageId:undefined,waKey:undefined});return previousId;
       }
       const id = state.enqueueOutgoingMessage({ ...input, systemKind: "broadcast_campaign" });
       if (id) state.patchBroadcastItem(campaign.id, item.id, { messageId: id });
@@ -148,7 +148,8 @@ async function sendBroadcastMedia(opts: {
       const raw = await gatedMediaSend({ phoneE164: item.phoneE164, accountId },
         () => baileysSendVoice(item.phoneE164, dataUrl, { mimetype: picked.mime, ptt: true, accountId }),
         opts.canSend, deps.requiredMinGapSec);
-      state.updateMessageDelivery(voiceMessageId, { deliveryStatus: "sent", waMessageId: raw?.id, lastError: undefined });
+      state.updateMessageDelivery(voiceMessageId, { deliveryStatus: "server", waMessageId: raw?.id, lastError: undefined,
+        ...(raw.id && raw.jid ? { waKey: { id: raw.id, remoteJid: raw.jid, fromMe: true } } : {}) });
       ok = true;
     } else {
       ok = picked.kind === "image"
@@ -166,8 +167,9 @@ async function sendBroadcastMedia(opts: {
     if (voiceMessageId) state.updateMessageDelivery(voiceMessageId, { deliveryStatus: "failed",
       lastError: error instanceof Error ? error.message : "语音发送失败",
       deliveryUncertain: !!error && typeof error === "object" && "deliveryUncertain" in error && error.deliveryUncertain === true });
-    return { ok: false, message: error instanceof Error ? error.message : "媒体发送异常",
+    return { ok: false, message: error instanceof Error ? error.message : "媒体发送异常", raw:error,
       error: error instanceof MediaGateBlockedError ? error.gateError
+        : error && typeof error === "object" && "code" in error && error.code === "wa_send_rejected" ? error.code
         : error && typeof error === "object" && "deliveryUncertain" in error && error.deliveryUncertain
           ? "baileys_delivery_unknown" : "send_failed",
       retryAfterMs: error instanceof MediaGateBlockedError ? error.retryAfterMs : undefined };
@@ -185,6 +187,8 @@ export function CampaignRunner() {
 
   useEffect(() => {
     let cancelled = false;
+    let receiptMessages: AppState["messages"] | undefined;
+    let receiptCampaigns: AppState["broadcastCampaigns"] | undefined;
 
     const tick = async () => {
       if (cancelled || lock.current || isAppLockActive()) return;
@@ -193,13 +197,22 @@ export function CampaignRunner() {
         let state = useAppStore.getState();
         if (!state.hydrated || !state.uiReady) return;
 
-        const unconfirmed = state.broadcastCampaigns.flatMap(campaign => campaign.items
-          .filter(item => item.status !== "sent" && item.messageId)
-          .map(item => ({campaign,item})));
-        if (unconfirmed.length) {
+        if (receiptMessages !== state.messages || receiptCampaigns !== state.broadcastCampaigns) {
+          receiptMessages = state.messages;
+          receiptCampaigns = state.broadcastCampaigns;
           const messages = new Map(state.messages.map(message => [message.id,message]));
-          for (const {campaign,item} of unconfirmed) {
-            const receipt = confirmedBroadcastMessage(campaign,item,messages.get(item.messageId!));
+          for (const campaign of state.broadcastCampaigns) for (const item of campaign.items) {
+            if (!item.messageId) continue;
+            const message = messages.get(item.messageId);
+            if (item.status === "sent" && message?.waSendRejected && message.direction === "out" &&
+                message.accountId === (item.accountId || campaign.accountId)) {
+              state.patchBroadcastItem(campaign.id,item.id,{status:"failed",sentAt:undefined,errorCode:"wa_send_rejected",error:message.lastError,deliveryUncertain:false});
+              if (campaign.status === "running") state.pauseBroadcastCampaign(campaign.id);
+              continue;
+            }
+            if (item.status === "sent" || (item.deliveryUncertain || item.errorCode === "wa_send_rejected") &&
+                message?.deliveryStatus === "sent") continue;
+            const receipt = confirmedBroadcastMessage(campaign,item,message);
             if (!receipt) continue;
             state.patchBroadcastItem(campaign.id,item.id,{status:"sent",sentAt:receipt.sentAt,error:undefined,errorCode:undefined,retryAt:undefined,deliveryUncertain:false});
           }
@@ -438,8 +451,15 @@ export function CampaignRunner() {
 
         // 取消只能阻止尚未发送的条目；在途请求成功则照实记 sent，
         // 失败则收口为 skipped，不能重新回到 pending。
-        const receipt = confirmedBroadcastMessage(campaign,{...item,messageId:msgId || undefined},
-          useAppStore.getState().messages.find(message => message.id === msgId));
+        const currentMessage = useAppStore.getState().messages.find(message => message.id === msgId);
+        const rejected = result.error === "wa_send_rejected" || currentMessage?.waSendRejected;
+        const receipt = rejected || !result.ok && currentMessage?.deliveryStatus === "sent" && !android
+          ? undefined : confirmedBroadcastMessage(campaign,{...item,messageId:msgId || undefined},currentMessage);
+        const raw = result.raw as {id?: unknown; jid?: unknown; remoteId?: unknown; remoteJid?: unknown} | undefined;
+        const waId = raw?.id ?? raw?.remoteId;
+        const waJid = raw?.jid ?? raw?.remoteJid;
+        const remoteKey = typeof waId === "string" && typeof waJid === "string"
+          ? { waMessageId: waId, waKey: {id:waId, remoteJid:waJid, fromMe:true} } : {};
         const deliveryUnknown = !receipt && (result.deliveryUncertain || result.error === "baileys_delivery_unknown" ||
           (android && result.ok && result.status !== "sent"));
         if (!receipt && latest.status === "cancelled" && !result.ok && !deliveryUnknown) {
@@ -466,17 +486,13 @@ export function CampaignRunner() {
           return;
         }
 
-        if (receipt || result.ok && !deliveryUnknown) {
-          const waId = (() => {
-            const raw = result.raw as { id?: string } | undefined;
-            return raw && typeof raw.id === "string" ? raw.id : undefined;
-          })();
+        if (receipt || result.ok && !deliveryUnknown && !rejected) {
           if (msgId && !receipt) {
             useAppStore.getState().updateMessageDelivery(msgId, {
-              deliveryStatus: result.status === "local" ? "local" : "sent",
+              deliveryStatus: result.status === "local" ? "local" : android ? "sent" : "server",
               lastError: undefined,
               deliveryUncertain: false,
-              ...(waId ? { waMessageId: waId } : {}),
+              ...remoteKey,
             });
           }
           useAppStore.getState().patchBroadcastItem(campaign.id, item.id, {
@@ -488,7 +504,8 @@ export function CampaignRunner() {
             deliveryUncertain: false,
           });
         } else {
-          const err = !deliveryUnknown && routeChanged() ? "account_changed" : result.error || "";
+          const err = rejected ? "wa_send_rejected" : !deliveryUnknown && routeChanged() ? "account_changed" : result.error || "";
+          if (rejected && currentMessage?.lastError) result.message = currentMessage.lastError;
           if (err === "account_changed") result.message = routingError;
           const hard =
             err === "automation_cancelled" ||
@@ -525,6 +542,7 @@ export function CampaignRunner() {
                 deliveryStatus: "failed",
                 lastError: result.message || err || "发送失败",
                 deliveryUncertain: deliveryUnknown,
+                ...remoteKey,
                 ...(result.deviceId ? { deviceId: result.deviceId } : {}),
               });
             }
@@ -552,6 +570,8 @@ export function CampaignRunner() {
             useAppStore.getState().updateMessageDelivery(msgId, {
               deliveryStatus: "failed",
               lastError: result.message || err || "发送失败",
+              waSendRejected: rejected || undefined,
+              ...remoteKey,
             });
           }
           useAppStore.getState().patchBroadcastItem(campaign.id, item.id, {

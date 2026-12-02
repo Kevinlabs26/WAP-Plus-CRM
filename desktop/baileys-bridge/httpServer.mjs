@@ -29,6 +29,7 @@ const syncDebugOn =
 export function createBaileysRequestHandler(getD) {
   return async (req, res) => {
     const d = typeof getD === "function" ? getD() : getD;
+    const sendMessage = d.sendMessage ?? ((...args) => d.socket.sendMessage(...args));
 
     if (!writeCors(req, res)) return json(res, 403, { error: "origin not allowed" });
     if (req.method === "OPTIONS") return json(res, 204, {});
@@ -409,8 +410,8 @@ if (req.method === "POST" && url.pathname === "/restart") {
         try {
           const jid=await d.resolveSendJid(upload.metadata.phoneE164);
           if(!jid||jid==="@s.whatsapp.net")return json(res,400,{error:"无法解析发送目标"});
-          const result=await d.socket.sendMessage(jid,{document:{url:upload.path},fileName:upload.metadata.fileName,mimetype:upload.metadata.mimetype,...(upload.metadata.caption?{caption:upload.metadata.caption}:{})});
-          return json(res,200,{ok:true,id:result?.key?.id||null,jid});
+          const result=await sendMessage(jid,{document:{url:upload.path},fileName:upload.metadata.fileName,mimetype:upload.metadata.mimetype,...(upload.metadata.caption?{caption:upload.metadata.caption}:{})});
+          return json(res,200,{ok:true,id:result?.key?.id||null,jid:result?.key?.remoteJid||jid});
         } finally {await upload.cleanup();}
       }
       if (req.method === "POST" && url.pathname === "/send/video") {
@@ -420,12 +421,12 @@ if (req.method === "POST" && url.pathname === "/restart") {
         try {
           const jid = await d.resolveSendJid(upload.metadata.phoneE164.trim());
           if (!jid || jid === "@s.whatsapp.net") return json(res, 400, { error: "找不到视频接收人" });
-          const result = await d.socket.sendMessage(jid, {
+          const result = await sendMessage(jid, {
             video: { url: upload.path }, mimetype: "video/mp4",
             jpegThumbnail: await safeVideoThumbnail(upload.path),
             ...(upload.metadata.caption ? { caption: upload.metadata.caption } : {}),
           });
-          response = {ok:true, id:result?.key?.id || null, jid};
+          response = {ok:true, id:result?.key?.id || null, jid:result?.key?.remoteJid || jid};
         } finally { await upload.cleanup(); }
         return json(res, 200, response);
       }
@@ -580,7 +581,7 @@ if (req.method === "POST" && url.pathname === "/restart") {
 
         let result;
         if (contactCard) {
-          result = await d.socket.sendMessage(
+          result = await sendMessage(
             jid,
             {
               contacts: {
@@ -594,7 +595,7 @@ if (req.method === "POST" && url.pathname === "/restart") {
             quotedOpt ? { quoted: quotedOpt } : undefined
           );
         } else if (hasAudioUrl) {
-          result = await d.socket.sendMessage(jid, {
+          result = await sendMessage(jid, {
             audio: (await downloadRemoteMedia(audioUrl, MAX_AUDIO_FILE_BYTES)).buffer,
             mimetype: mimeIn || "audio/mpeg",
             ptt: ptt === true,
@@ -635,7 +636,7 @@ if (req.method === "POST" && url.pathname === "/restart") {
             typeof seconds === "number" && seconds > 0
               ? Math.round(seconds)
               : undefined;
-          result = await d.socket.sendMessage(
+          result = await sendMessage(
             jid,
             {
               audio: buf,
@@ -650,11 +651,11 @@ if (req.method === "POST" && url.pathname === "/restart") {
         } else if (hasVideo || mediaType === "video") {
           const parsed = parseDataUrl(videoDataUrl);
           if (!parsed?.buf?.length || parsed.mime !== "video/mp4" || parsed.buf.length > MAX_VIDEO_BYTES) return json(res,400,{error:"视频需为不超过100 MB的MP4文件；更大视频请先压缩"});
-          result = await d.socket.sendMessage(jid, { video: parsed.buf, mimetype: "video/mp4",
+          result = await sendMessage(jid, { video: parsed.buf, mimetype: "video/mp4",
             jpegThumbnail: await safeVideoThumbnail(parsed.buf), ...(caption ? {caption} : {}) }, quotedOpt ? {quoted:quotedOpt} : undefined);
         } else if (hasGifUrl) {
           const video = (await downloadRemoteMedia(gifUrl, 12_000_000)).buffer;
-          result = await d.socket.sendMessage(jid, {
+          result = await sendMessage(jid, {
             video,
             jpegThumbnail: await safeVideoThumbnail(video),
             gifPlayback: true,
@@ -662,7 +663,7 @@ if (req.method === "POST" && url.pathname === "/restart") {
           }, quotedOpt ? { quoted: quotedOpt } : undefined);
         } else if (hasGif || mediaType === "gif") {
           const { buf, mimetype } = await ensureGifMp4(gifDataUrl);
-          result = await d.socket.sendMessage(
+          result = await sendMessage(
             jid,
             {
               video: buf,
@@ -674,7 +675,7 @@ if (req.method === "POST" && url.pathname === "/restart") {
             quotedOpt ? { quoted: quotedOpt } : undefined
           );
         } else if (hasStickerUrl) {
-          result = await d.socket.sendMessage(jid, {
+          result = await sendMessage(jid, {
             sticker: (await downloadRemoteMedia(stickerUrl, 2_000_000)).buffer,
           }, quotedOpt ? { quoted: quotedOpt } : undefined);
         } else if (hasSticker || mediaType === "sticker") {
@@ -683,13 +684,13 @@ if (req.method === "POST" && url.pathname === "/restart") {
             return json(res, 400, { error: "贴纸 WebP 数据无效" });
           if (parsed.buf.length > 2_000_000)
             return json(res, 400, { error: "贴纸过大（限约 2MB）" });
-          result = await d.socket.sendMessage(
+          result = await sendMessage(
             jid,
             { sticker: parsed.buf },
             quotedOpt ? { quoted: quotedOpt } : undefined
           );
         } else if (hasImageUrl) {
-          result = await d.socket.sendMessage(jid, {
+          result = await sendMessage(jid, {
             image: (await downloadRemoteMedia(imageUrl, 8_000_000)).buffer,
             caption: caption || undefined,
           }, quotedOpt ? { quoted: quotedOpt } : undefined);
@@ -701,7 +702,7 @@ if (req.method === "POST" && url.pathname === "/restart") {
           const buf = Buffer.from(m[2], "base64");
           if (!buf.length || buf.length > 8_000_000)
             return json(res, 400, { error: "图片过大或为空" });
-          result = await d.socket.sendMessage(
+          result = await sendMessage(
             jid,
             {
               image: buf,
@@ -711,7 +712,7 @@ if (req.method === "POST" && url.pathname === "/restart") {
             quotedOpt ? { quoted: quotedOpt } : undefined
           );
         } else if (hasFileUrl) {
-          result = await d.socket.sendMessage(jid, {
+          result = await sendMessage(jid, {
             document: (await downloadRemoteMedia(fileUrl, 15_000_000)).buffer,
             mimetype: isVcardDocument ? "text/x-vcard" : mimeIn || "application/octet-stream",
             fileName: documentName,
@@ -724,7 +725,7 @@ if (req.method === "POST" && url.pathname === "/restart") {
             return json(res, 400, { error: "文件 dataUrl 无效" });
           if (parsed.buf.length > 15_000_000)
             return json(res, 400, { error: "文件过大（限约 15MB）" });
-          result = await d.socket.sendMessage(
+          result = await sendMessage(
             jid,
             {
               document: parsed.buf,
@@ -736,7 +737,7 @@ if (req.method === "POST" && url.pathname === "/restart") {
             quotedOpt ? { quoted: quotedOpt } : undefined
           );
         } else {
-          result = await d.socket.sendMessage(
+          result = await sendMessage(
             jid,
             {
               text: caption,
@@ -748,7 +749,7 @@ if (req.method === "POST" && url.pathname === "/restart") {
         return json(res, 200, {
           ok: true,
           id: result?.key?.id,
-          jid,
+          jid: result?.key?.remoteJid || jid,
         });
       }
 
@@ -1162,10 +1163,15 @@ if (req.method === "POST" && url.pathname === "/restart") {
       return json(res, 404, { error: "not found" });
     } catch (error) {
       // SDK errors may carry customer messages, URLs and credentials in data.
-      console.error(`[${req.method}] request failed`, { status: error.status || 500, name: error.name || "Error" });
+      console.error(`[${req.method}] request failed`, {
+        status: error.status || 500, name: error.name || "Error",
+        ...(error.code === "wa_send_rejected" ? { rejectionCode: error.rejectionCode } : {}),
+      });
       if (error.status === 503) res.setHeader("Retry-After", "5");
-      return json(res, [400, 410, 413, 502, 503].includes(error.status) ? error.status : 500, {
+      return json(res, [400, 410, 413, 422, 502, 503].includes(error.status) ? error.status : 500, {
         error: error instanceof Error ? error.message : String(error),
+        ...(["wa_send_rejected", "baileys_delivery_unknown"].includes(error.code)
+          ? { code: error.code, rejectionCode: error.rejectionCode, id: error.remoteId, jid: error.remoteJid } : {}),
         ...(typeof error.code === "string" && error.code.startsWith("MEDIA_") ? { code: error.code, retryable: error.retryable } : {}),
       });
     }

@@ -168,6 +168,10 @@ export function createMessageActionsSlice({
 
     updateMessageDelivery: (id, patch) => {
       const prev = get().messages.find((m) => m.id === id);
+      if (prev?.waSendRejected && (patch.deliveryStatus === "sent" || patch.deliveryStatus === "server") &&
+          (!patch.waMessageId || patch.waMessageId === prev.waMessageId)) return;
+      if (prev?.waReceiptStatus && patch.deliveryStatus && ["sent", "server", "failed"].includes(patch.deliveryStatus) &&
+          (!patch.waMessageId || patch.waMessageId === prev.waMessageId)) return;
       const completed = ["sent", "server", "delivered", "read", "played"].includes(patch.deliveryStatus || "");
       const duration = prev?.systemKind === "ai_auto_reply" && !prev.aiAutoFollowUpStep &&
         prev.aiReplyReceivedAt !== undefined && prev.aiReplyDurationMs === undefined && completed

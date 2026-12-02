@@ -633,19 +633,35 @@ pub(crate) fn read_json_text(row: &rusqlite::Row<'_>, index: usize) -> rusqlite:
 
 const ACK_MESSAGE_ROWS_SQL: &str = "SELECT id, json FROM messages WHERE (id = ?1 OR json_extract(json, '$.waMessageId') = ?1 OR json_extract(json, '$.waKey.id') = ?1) AND COALESCE(NULLIF(json_extract(json, '$.accountId'), ''), json_extract(json, '$.deviceId'), '') = ?2";
 
+fn receipt_recipient(value: &str) -> String {
+    let address = value.trim().to_ascii_lowercase();
+    let digits = address.trim_start_matches('+');
+    if (7..=15).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit()) {
+        return format!("{digits}@s.whatsapp.net");
+    }
+    let Some((user, domain)) = address.split_once('@') else { return address };
+    let user = user.rsplit_once(':')
+        .filter(|(_, suffix)| !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_digit()))
+        .map_or(user, |(user, _)| user);
+    format!("{user}@{}", if domain == "c.us" { "s.whatsapp.net" } else { domain })
+}
+
 pub fn update_message_acks(
     conn: &Connection,
     items: &[Value],
     account_id: &str,
-) -> Result<(), String> {
+) -> Result<Vec<Value>, String> {
     if account_id.is_empty() {
         return Err("回执缺少账号".into());
     }
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut batch_messages = std::collections::BTreeMap::new();
     for item in items {
         let key = item.get("id").and_then(Value::as_str).unwrap_or("");
         let ack = item.get("ack").and_then(Value::as_str).unwrap_or("");
-        if key.is_empty() || ack_rank(ack) == 0 {
+        let recipient = receipt_recipient(item["remoteJid"].as_str().unwrap_or(""));
+        if key.is_empty() || !recipient.contains('@') || item["fromMe"].as_bool() != Some(true)
+            || (ack != "failed" && ack_rank(ack) == 0) {
             continue;
         }
         let rows: Vec<(String, String)> = {
@@ -661,15 +677,38 @@ pub fn update_message_acks(
         };
         for (id, json) in rows {
             let mut message: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-            if message.get("direction").and_then(Value::as_str) != Some("out")
-                || ack_rank(
-                    message
-                        .get("deliveryStatus")
-                        .and_then(Value::as_str)
-                        .unwrap_or(""),
-                ) >= ack_rank(ack)
-            {
+            let stored_recipient = [&message["waKey"]["remoteJid"], &message["groupJid"], &message["phoneE164"]]
+                .into_iter().filter_map(Value::as_str).find(|value| !value.is_empty()).unwrap_or("");
+            let stored_id = [&message["waMessageId"], &message["waKey"]["id"]]
+                .into_iter().filter_map(Value::as_str).find(|value| !value.is_empty())
+                .or_else(|| (!id.starts_with("msg-")).then_some(id.as_str()));
+            let alternate = message["waKey"]["remoteJidAlt"].as_str().unwrap_or("");
+            if message["direction"].as_str() != Some("out") || stored_id != Some(key)
+                || (receipt_recipient(stored_recipient) != recipient && receipt_recipient(alternate) != recipient) {
                 continue;
+            }
+            let verified_rank = ack_rank(message["waReceiptStatus"].as_str().unwrap_or(""));
+            let rejected = message["waSendRejected"].as_bool() == Some(true);
+            if ack == "failed" {
+                if verified_rank >= 3 { continue; }
+                message["waSendRejected"] = Value::Bool(true);
+                message["lastError"] = Value::String(item["error"].as_str().unwrap_or("WhatsApp 拒绝消息").to_owned());
+            } else if ack_rank(ack) >= 3 {
+                if verified_rank >= ack_rank(ack) { continue; }
+                message["waReceiptStatus"] = Value::String(ack.to_owned());
+                if let Some(fields) = message.as_object_mut() {
+                    fields.remove("lastError");
+                    fields.remove("waSendRejected");
+                }
+            } else {
+                if rejected || ack_rank(message["deliveryStatus"].as_str().unwrap_or("")) >= ack_rank(ack) { continue; }
+                if ack == "server" {
+                    if let Some(fields) = message.as_object_mut() { fields.remove("lastError"); }
+                }
+            }
+            if ack != "sent" {
+                message["deliveryUncertain"] = Value::Bool(false);
+                if let Some(fields) = message.as_object_mut() { fields.remove("nextAttemptAt"); }
             }
             message["deliveryStatus"] = Value::String(ack.to_string());
             let updated = serde_json::to_string(&message).map_err(|e| e.to_string())?;
@@ -678,9 +717,13 @@ pub fn update_message_acks(
                 params![updated, content_hash(&updated), id],
             )
             .map_err(|e| e.to_string())?;
+            if matches!(message["systemKind"].as_str(), Some("scheduled_plan" | "broadcast_campaign")) {
+                batch_messages.insert(id, message);
+            }
         }
     }
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(batch_messages.into_values().collect())
 }
 
 pub fn update_message_edits(conn: &Connection, items: &[Value], account_id: &str) -> Result<(), String> {
@@ -967,22 +1010,30 @@ pub fn save_snapshot(conn: &Connection, snap: &AppSnapshot) -> Result<(), String
             if !snap.replace_messages && m.get("direction").and_then(Value::as_str) == Some("out") {
                 let existing: Option<String> = tx
                     .query_row(
-                        "SELECT json_extract(json, '$.deliveryStatus') FROM messages WHERE id = ?1",
+                        "SELECT json FROM messages WHERE id = ?1",
                         params![id],
-                        |r| r.get(0),
+                        |r| read_json_text(r, 0),
                     )
                     .optional()
-                    .map_err(|e| e.to_string())?
-                    .flatten();
-                if let Some(ack) = existing {
-                    if ack_rank(&ack)
-                        > ack_rank(
-                            m.get("deliveryStatus")
-                                .and_then(Value::as_str)
-                                .unwrap_or(""),
-                        )
-                    {
-                        message["deliveryStatus"] = Value::String(ack);
+                    .map_err(|e| e.to_string())?;
+                if let Some(old) = existing.and_then(|json| serde_json::from_str::<Value>(&json).ok()) {
+                    let old_id = old["waMessageId"].as_str().or(old["waKey"]["id"].as_str());
+                    let new_id = m["waMessageId"].as_str().or(m["waKey"]["id"].as_str());
+                    let same_attempt = old_id == new_id && old["accountId"] == m["accountId"] && old["deviceId"] == m["deviceId"];
+                    let verified_rank = ack_rank(old["waReceiptStatus"].as_str().unwrap_or(""));
+                    let incoming_rank = ack_rank(m["waReceiptStatus"].as_str().unwrap_or(""));
+                    if same_attempt && (verified_rank > incoming_rank ||
+                        (old["waSendRejected"].as_bool() == Some(true) && incoming_rank == 0)) {
+                        for field in ["deliveryStatus", "waReceiptStatus", "waSendRejected", "lastError", "deliveryUncertain", "nextAttemptAt"] {
+                            if let Some(value) = old.get(field) {
+                                message[field] = value.clone();
+                            } else if let Some(fields) = message.as_object_mut() {
+                                fields.remove(field);
+                            }
+                        }
+                    } else if same_attempt && m["waSendRejected"].as_bool() != Some(true)
+                        && ack_rank(old["deliveryStatus"].as_str().unwrap_or("")) > ack_rank(m["deliveryStatus"].as_str().unwrap_or("")) {
+                        message["deliveryStatus"] = old["deliveryStatus"].clone();
                     }
                 }
             }
@@ -1759,12 +1810,22 @@ fn load_messages_boot(conn: &Connection) -> Result<Vec<Value>, String> {
                 SELECT json_extract(item.value, '$.messageId')
                 FROM settings, json_each(settings.value, '$.__broadcastCampaigns') AS campaign,
                      json_each(campaign.value, '$.items') AS item
-                WHERE settings.key = 'app' AND json_extract(item.value, '$.status') != 'sent'
+                LEFT JOIN messages AS receipt ON receipt.id = json_extract(item.value, '$.messageId')
+                WHERE settings.key = 'app' AND (json_extract(item.value, '$.status') != 'sent'
+                    OR json_extract(receipt.json, '$.waSendRejected') = 1)
                 UNION
                 SELECT json_extract(item.value, '$.messageId')
                 FROM settings, json_each(settings.value, '$.scheduledPlans') AS plan,
                      json_each(plan.value, '$.items') AS item
-                WHERE settings.key = 'app' AND json_extract(item.value, '$.status') IN ('sending', 'failed', 'unknown')
+                LEFT JOIN messages AS receipt ON receipt.id = json_extract(item.value, '$.messageId')
+                WHERE settings.key = 'app' AND (json_extract(item.value, '$.status') IN ('sending', 'failed', 'unknown')
+                    OR json_extract(receipt.json, '$.waSendRejected') = 1)
+                UNION
+                SELECT receipt.id
+                FROM settings, json_each(settings.value, '$.scheduledPlans') AS plan,
+                     json_each(plan.value, '$.items') AS item, json_each(item.value, '$.messageIds') AS step
+                JOIN messages AS receipt ON receipt.id = step.value
+                WHERE settings.key = 'app' AND json_extract(receipt.json, '$.waSendRejected') = 1
                 UNION
                 SELECT chain.id FROM follow_up_chats AS active
                 JOIN messages AS chain ON chain.chat_id = active.chat_id
@@ -2651,9 +2712,10 @@ mod tests {
             ("old-task-result", "sent", ""),
             ("old-broadcast-receipt", "delivered", ""),
             ("old-plan-receipt", "read", ""),
+            ("old-plan-rejected-step", "failed", ""),
             ("old-history", "sent", ""),
         ] {
-            messages.push(json!({"id":id, "chatId":"chat", "body":"hello",
+            messages.push(json!({"id":id, "chatId":"chat", "body":"hello", "waSendRejected":id == "old-plan-rejected-step",
                 "direction":"out", "sentAt":"2020-01-01", "deliveryStatus":status,
                 "nextAttemptAt":retry}));
         }
@@ -2671,14 +2733,15 @@ mod tests {
             params![
                 json!({"scheduledMessages":[{"status":"queued", "messageId":"old-task-result"}],
                     "__broadcastCampaigns":[{"items":[{"status":"failed","messageId":"old-broadcast-receipt"}]}],
-                    "scheduledPlans":[{"items":[{"status":"unknown","messageId":"old-plan-receipt"}]}]})
+                    "scheduledPlans":[{"items":[{"status":"unknown","messageId":"old-plan-receipt"},
+                        {"status":"sent","messageIds":["old-plan-rejected-step"]}]}]})
                     .to_string()
             ],
         )
         .unwrap();
         let loaded = load_messages_boot(&conn).unwrap();
-        assert_eq!(loaded.len(), 2006);
-        for id in ["old-queued", "old-pending", "old-retry", "old-task-result", "old-broadcast-receipt", "old-plan-receipt"] {
+        assert_eq!(loaded.len(), 2007);
+        for id in ["old-queued", "old-pending", "old-retry", "old-task-result", "old-broadcast-receipt", "old-plan-receipt", "old-plan-rejected-step"] {
             assert!(
                 loaded.iter().any(|message| message["id"] == id),
                 "missing {id}"
@@ -3175,7 +3238,7 @@ mod tests {
         save_snapshot(&conn, &AppSnapshot {
             chats: vec![json!({"id":"a", "accountId":"wa-a"}), json!({"id":"b", "accountId":"wa-b"})],
             messages: vec![
-                json!({"id":"m", "chatId":"a", "accountId":"wa-a", "direction":"out", "systemKind":"broadcast_campaign", "deliveryStatus":"pending", "sentAt":"2026-11-01T10:00:00Z"}),
+                json!({"id":"m", "chatId":"a", "accountId":"wa-a", "direction":"out", "phoneE164":"+12025550101", "systemKind":"broadcast_campaign", "deliveryStatus":"pending", "sentAt":"2026-11-01T10:00:00Z"}),
                 json!({"id":"foreign", "chatId":"a", "accountId":"wa-b", "mediaType":"system"}),
             ],
             ..Default::default()
@@ -3193,7 +3256,7 @@ mod tests {
         assert_eq!(chat_a()["historyRemapBlocked"], true);
 
         delete_messages_by_keys(&conn, &["foreign".into()], Some("wa-b")).unwrap();
-        update_message_acks(&conn, &[json!({"id":"m", "ack":"sent"})], "wa-a").unwrap();
+        update_message_acks(&conn, &[json!({"id":"m", "ack":"sent", "fromMe":true, "remoteJid":"12025550101@s.whatsapp.net"})], "wa-a").unwrap();
         assert_eq!((state("a"), state("b")), (1, 0));
         let sent = chat_a();
         assert_eq!(sent["hasOutgoingHistory"], true);
@@ -3301,8 +3364,8 @@ mod tests {
             messages: true,
             ..Default::default()
         };
-        let a = json!({"id":"a", "waMessageId":"same", "accountId":"wa-a", "direction":"out", "deliveryStatus":"sent"});
-        let b = json!({"id":"b", "waMessageId":"same", "accountId":"wa-b", "direction":"out", "deliveryStatus":"sent"});
+        let a = json!({"id":"a", "waMessageId":"same", "accountId":"wa-a", "direction":"out", "phoneE164":"+12025550101", "deliveryStatus":"sent"});
+        let b = json!({"id":"b", "waMessageId":"same", "accountId":"wa-b", "direction":"out", "phoneE164":"+12025550101", "deliveryStatus":"sent"});
         save_snapshot(
             &conn,
             &AppSnapshot {
@@ -3312,8 +3375,15 @@ mod tests {
             },
         )
         .unwrap();
-        update_message_acks(&conn, &[json!({"id":"same", "ack":"read"})], "wa-a").unwrap();
-        update_message_acks(&conn, &[json!({"id":"same", "ack":"server"})], "wa-a").unwrap();
+        update_message_acks(&conn, &[json!({"id":"same", "ack":"failed", "error":"recipient rejected", "fromMe":true, "remoteJid":"12025550101@s.whatsapp.net"})], "wa-a").unwrap();
+        update_message_acks(&conn, &[json!({"id":"same", "ack":"read", "fromMe":true, "remoteJid":"12025550102@s.whatsapp.net"})], "wa-a").unwrap();
+        update_message_acks(&conn, &[json!({"id":"same", "ack":"server", "fromMe":true, "remoteJid":"12025550101@s.whatsapp.net"})], "wa-a").unwrap();
+        assert_eq!(get_message_by_id(&conn, "a").unwrap().unwrap()["deliveryStatus"], "failed");
+        save_snapshot(&conn, &AppSnapshot {
+            messages: vec![a.clone()], dirty: Some(dirty.clone()), ..Default::default()
+        }).unwrap();
+        assert_eq!(get_message_by_id(&conn, "a").unwrap().unwrap()["lastError"], "recipient rejected");
+        update_message_acks(&conn, &[json!({"id":"same", "ack":"read", "fromMe":true, "remoteJid":"12025550101@s.whatsapp.net"})], "wa-a").unwrap();
         save_snapshot(
             &conn,
             &AppSnapshot {
@@ -3327,6 +3397,7 @@ mod tests {
             get_message_by_id(&conn, "a").unwrap().unwrap()["deliveryStatus"],
             "read"
         );
+        assert_eq!(get_message_by_id(&conn, "a").unwrap().unwrap()["waReceiptStatus"], "read");
         assert_eq!(
             get_message_by_id(&conn, "b").unwrap().unwrap()["deliveryStatus"],
             "sent"

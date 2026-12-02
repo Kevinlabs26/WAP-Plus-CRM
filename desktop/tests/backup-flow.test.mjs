@@ -232,8 +232,9 @@ test('ingest completion waits for the final sync slice', async () => {
 test('cold ACK completion waits for database update and includes its account', async () => {
   const {get}=setup(); let release; let complete=false;
   globalThis.syncAckWait=()=>new Promise(resolve=>{release=resolve;});
-  const done=get().ingestBridgeEvents([{type:'messages.ack',deviceId:'wa',payload:{items:[{id:'cold',status:4}]}}]).then(()=>{complete=true;});
-  assert.deepEqual(globalThis.syncAckWritten,{accountId:'wa',items:[{id:'cold',ack:'read'}]});
+  const remoteJid='12025550101@s.whatsapp.net';
+  const done=get().ingestBridgeEvents([{type:'messages.ack',deviceId:'wa',payload:{items:[{id:'cold',status:4,remoteJid,fromMe:true}]}}]).then(()=>{complete=true;});
+  assert.deepEqual(globalThis.syncAckWritten,{accountId:'wa',items:[{id:'cold',ack:'read',remoteJid,fromMe:true}]});
   await Promise.resolve(); assert.equal(complete,false); release(); await done;
 });
 

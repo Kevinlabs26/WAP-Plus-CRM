@@ -154,6 +154,7 @@ export const SAVED_MESSAGES_CHAT_ID = "bridge-chat-saved-messages";
 /** Baileys 协议消息键（撤回/已读/反应） */
 export interface WaMessageKey {
   remoteJid: string;
+  remoteJidAlt?: string;
   fromMe: boolean;
   id: string;
   participant?: string;
@@ -224,6 +225,8 @@ export interface Message {
   accountPhoneE164?: string;
   /** 出站投递；缺省 = 已发送（兼容旧数据） */
   deliveryStatus?: MessageDeliveryStatus;
+  waReceiptStatus?: "delivered" | "read" | "played";
+  waSendRejected?: boolean;
   /** 仅用于当前发送；上传完成后等待 WhatsApp 回执。 */
   mediaUpload?: { percent: number; stage: "uploading" | "waiting" };
   lastError?: string;

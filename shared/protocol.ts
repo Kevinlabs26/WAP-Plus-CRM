@@ -204,6 +204,7 @@ export interface MessageSyncItem {
   mediaSeconds?: number;
   mediaPtt?: boolean;
   mediaCaption?: string;
+  waReceiptStatus?: "delivered" | "read" | "played";
   waKey?: ProtocolWaMessageKey;
   emoji?: string;
   targetMessageId?: string;
@@ -215,6 +216,7 @@ export interface MessageSyncItem {
 
 export interface ProtocolWaMessageKey {
   remoteJid: string;
+  remoteJidAlt?: string;
   fromMe: boolean;
   id: string;
   participant?: string;
@@ -227,6 +229,7 @@ export interface MessagesSyncPayload {
 }
 
 export type MessageAck =
+  | "failed"
   | "sent"
   | "server"
   | "delivered"
@@ -240,6 +243,8 @@ export interface MessageAckItem {
   status?: number;
   ack: MessageAck;
   participant?: string;
+  rejectionCode?: string;
+  error?: string;
 }
 
 export interface MessageAckPayload {

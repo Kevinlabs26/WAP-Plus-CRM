@@ -225,6 +225,15 @@ assert.equal(groupMessage?.senderName, "Alice");
 assert.equal(groupMessage?.senderPhoneE164, "+12025550123");
 assert.equal(contacts.get("120363012345678@g.us")?.lastMessage, "Alice: 大家好");
 
+const deliveredVoice = ingest.ingestMessage({
+  key: { id: "history-voice", remoteJid: "123456789012345@lid", fromMe: true },
+  messageTimestamp: 1_700_000_000,
+  message: { audioMessage: { seconds: 10, ptt: true } },
+  userReceipt: [{ userJid: "12025550123@s.whatsapp.net", receiptTimestamp: 1_700_000_010 }],
+});
+assert.equal(deliveredVoice?.waReceiptStatus, "delivered");
+assert.equal(deliveredVoice?.waKey.remoteJidAlt, "12025550123@s.whatsapp.net");
+
 const quotedGroupMessage = ingest.ingestMessage({
   key: {
     id: "group-reply-1",

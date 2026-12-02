@@ -34,7 +34,7 @@ export function ScheduledPlanWatcher() {
         const step = activePlanStep(plan,item);
         if (!step) return null;
         if (item.messageId && state.messages.some(message => message.id === item.messageId && message.systemKind === "scheduled_plan")) {
-          state.updateMessageDelivery(item.messageId, { deliveryStatus: "pending", lastError: undefined, deliveryUncertain: false });
+          state.updateMessageDelivery(item.messageId, { deliveryStatus: "pending", lastError: undefined, deliveryUncertain: false, waSendRejected: undefined, waMessageId: undefined, waKey: undefined });
           return item.messageId;
         }
         const id = state.enqueueOutgoingMessage({ chatId: item.chatId, contactId: item.contactId, phoneE164: item.recipient, accountId: item.accountId,
@@ -60,11 +60,16 @@ export function ScheduledPlanWatcher() {
           const result = outcome.result;
           return { ok: result.ok !== false, error: "error" in result && result.error ? String(result.error) : undefined,
             message: "message" in result && result.message ? String(result.message) : undefined,
-            uncertain: "error" in result && result.error === "baileys_delivery_unknown", remoteId: "id" in result ? String(result.id) : undefined };
+            uncertain: "error" in result && result.error === "baileys_delivery_unknown",
+            remoteId: "id" in result && typeof result.id === "string" ? result.id : undefined,
+            remoteJid: "jid" in result && typeof result.jid === "string" ? result.jid : undefined };
         } catch (error) {
           const code = error && typeof error === "object" && "code" in error ? String(error.code) : undefined;
-          const uncertain = !(error && typeof error === "object" && "deliveryUncertain" in error && error.deliveryUncertain === false);
+          const uncertain = code !== "wa_send_rejected" &&
+            !(error && typeof error === "object" && "deliveryUncertain" in error && error.deliveryUncertain === false);
           return { ok: false, uncertain, error: code,
+            remoteId: error && typeof error === "object" && "remoteId" in error && typeof error.remoteId === "string" ? error.remoteId : undefined,
+            remoteJid: error && typeof error === "object" && "remoteJid" in error && typeof error.remoteJid === "string" ? error.remoteJid : undefined,
             message: code === "native_video_unsupported" ? translateCurrent("planQueue.videoUnsupported") : error instanceof Error ? error.message : translateCurrent("planQueue.failed") };
         }
       },
@@ -72,9 +77,13 @@ export function ScheduledPlanWatcher() {
         const error = result.message || result.error;
         const state = useAppStore.getState();
         const current = state.messages.find(message => message.id === id);
-        if (["sent", "server", "delivered", "read", "played"].includes(current?.deliveryStatus || "")) return;
-        state.updateMessageDelivery(id, { deliveryStatus: result.ok ? "sent" : result.deferredForLock ? "pending" : "failed", deliveryUncertain: result.uncertain === true,
-          waMessageId: result.remoteId, lastError: error?.startsWith("planQueue.") ? translateCurrent(error as TranslationKey) : error, nextAttemptAt: undefined });
+        if (current?.waReceiptStatus || current?.deliveryStatus === "server" && result.error !== "wa_send_rejected") return;
+        const {remoteId, remoteJid} = result;
+        state.updateMessageDelivery(id, { deliveryStatus: result.ok ? "server" : result.deferredForLock ? "pending" : "failed", deliveryUncertain: result.uncertain === true,
+          waSendRejected: result.error === "wa_send_rejected" || undefined,
+          ...(remoteId ? {waMessageId: remoteId} : {}),
+          ...(remoteId && remoteJid ? {waKey: { id: remoteId, remoteJid, fromMe: true }} : {}),
+          lastError: error?.startsWith("planQueue.") ? translateCurrent(error as TranslationKey) : error, nextAttemptAt: undefined });
       },
     });
     const timer = window.setInterval(() => void runner.tick(), 1000);
