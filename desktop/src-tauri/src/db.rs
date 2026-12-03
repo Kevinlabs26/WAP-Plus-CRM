@@ -633,6 +633,18 @@ pub(crate) fn read_json_text(row: &rusqlite::Row<'_>, index: usize) -> rusqlite:
 
 const ACK_MESSAGE_ROWS_SQL: &str = "SELECT id, json FROM messages WHERE (id = ?1 OR json_extract(json, '$.waMessageId') = ?1 OR json_extract(json, '$.waKey.id') = ?1) AND COALESCE(NULLIF(json_extract(json, '$.accountId'), ''), json_extract(json, '$.deviceId'), '') = ?2";
 
+const SIDEBAR_TAIL_SQL: &str = r#"
+    SELECT m.id, m.sent_at, json_extract(m.json, '$.body'),
+           json_extract(m.json, '$.direction'), json_extract(m.json, '$.deliveryStatus')
+    FROM messages m WHERE m.chat_id = ?1
+      AND coalesce(nullif(json_extract(m.json, '$.accountId'), ''), json_extract(m.json, '$.deviceId'), '') IN ('', ?2)
+      AND coalesce(json_extract(m.json, '$.mediaType'), '') != 'system'
+      AND coalesce(json_extract(m.json, '$.systemKind'), '') IN
+          ('', 'ai_auto_reply', 'broadcast_campaign', 'scheduled_message', 'scheduled_plan')
+      AND json_extract(m.json, '$.direction') IN ('in', 'out')
+    ORDER BY m.sent_at DESC, m.id DESC LIMIT 1
+"#;
+
 fn receipt_recipient(value: &str) -> String {
     let address = value.trim().to_ascii_lowercase();
     let digits = address.trim_start_matches('+');
@@ -717,8 +729,19 @@ pub fn update_message_acks(
                 params![updated, content_hash(&updated), id],
             )
             .map_err(|e| e.to_string())?;
+            let chat_id = message["chatId"].as_str().unwrap_or("");
+            let sidebar_tail = !chat_id.is_empty() && tx.prepare_cached(SIDEBAR_TAIL_SQL)
+                .and_then(|mut stmt| stmt.query_row(params![chat_id, account_id], |row| row.get::<_, String>(0)).optional())
+                .map_err(|e| e.to_string())?.as_deref() == Some(id.as_str());
             if matches!(message["systemKind"].as_str(), Some("scheduled_plan" | "broadcast_campaign")) {
+                if sidebar_tail { message["sidebarTail"] = Value::Bool(true); }
                 batch_messages.insert(id, message);
+            } else if sidebar_tail {
+                batch_messages.insert(id, serde_json::json!({
+                    "id": message["id"], "chatId": message["chatId"], "accountId": account_id,
+                    "direction": "out", "sentAt": message["sentAt"], "body": message["body"],
+                    "deliveryStatus": message["deliveryStatus"], "sidebarTail": true,
+                }));
             }
         }
     }
@@ -1705,10 +1728,34 @@ fn load_chats_with_history(conn: &Connection) -> Result<Vec<Value>, String> {
             first_conversation.insert(id, serde_json::json!({"at": at, "direction": if direction == "0" { "out" } else { "in" }}));
         }
     }
+    let mut preview_receipts = conn.prepare_cached(SIDEBAR_TAIL_SQL).map_err(|e| e.to_string())?;
     for chat in &mut chats {
         let Some(object) = chat.as_object_mut() else {
             continue;
         };
+        object.remove("lastMessageReceipt");
+        if object.get("lastMessageDirection").and_then(Value::as_str) == Some("out") {
+            let id = object.get("id").and_then(Value::as_str).unwrap_or("");
+            let preview_updated_at = object.get("updatedAt").and_then(Value::as_str).unwrap_or("");
+            let owner = object.get("accountId").and_then(Value::as_str).filter(|value| !value.is_empty())
+                .or_else(|| object.get("phoneId").and_then(Value::as_str));
+            let body = object.get("lastMessage").and_then(Value::as_str);
+            if let (Some(owner), Some(preview_body)) = (owner, body) {
+                let receipt = preview_receipts.query_row(params![id, owner], |row| Ok((
+                    row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?, row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))).optional().map_err(|e| e.to_string())?;
+                if let Some((id, Some(sent_at), Some(body), direction, Some(status))) = receipt {
+                    if direction == "out" {
+                        object.insert("lastMessageReceipt".into(), serde_json::json!({
+                            "messageId": id, "sentAt": sent_at, "body": body, "status": status,
+                            "previewUpdatedAt": preview_updated_at, "previewBody": preview_body,
+                        }));
+                    }
+                }
+            }
+        }
         if object.get("id").and_then(Value::as_str).is_some_and(|id| blocked.contains(id)) {
             object.insert("historyRemapBlocked".into(), Value::Bool(true));
         } else {
@@ -3354,6 +3401,32 @@ mod tests {
         assert_eq!(conn.query_row("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'bonjour'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         assert_eq!(conn.query_row("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'bonsoir OR invitation'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         assert_eq!(conn.query_row("SELECT count(*) FROM messages_fts", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    }
+
+    #[test]
+    fn ordinary_cold_receipts_are_returned_and_restore_the_sidebar_preview() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        let at = "2026-12-03T20:25:00.000Z";
+        let chat = json!({"id":"c", "accountId":"wa-a", "lastMessageDirection":"out", "lastMessage":"old preview", "updatedAt":"2026-12-03T20:25:30Z"});
+        let message = json!({"id":"m", "chatId":"c", "sentAt":at, "body":"hello", "direction":"out",
+            "accountId":"wa-a", "waMessageId":"remote", "phoneE164":"+12025550101", "deliveryStatus":"server"});
+        save_snapshot(&conn, &AppSnapshot {
+            chats: vec![chat],
+            messages: vec![message],
+            dirty: Some(PersistDirtyFlags { chats: true, messages: true, ..Default::default() }),
+            ..Default::default()
+        }).unwrap();
+        for ack in ["delivered", "read"] {
+            let rows = update_message_acks(&conn, &[json!({"id":"remote", "ack":ack, "fromMe":true,
+                "remoteJid":"12025550101@s.whatsapp.net"})], "wa-a").unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["sidebarTail"], true);
+            assert_eq!(rows[0]["deliveryStatus"], ack);
+            let chats = load_chats_with_history(&conn).unwrap();
+            assert_eq!(chats[0]["lastMessageReceipt"]["messageId"], "m");
+            assert_eq!(chats[0]["lastMessageReceipt"]["status"], ack);
+        }
     }
 
     #[test]

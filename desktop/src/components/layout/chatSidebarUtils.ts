@@ -6,6 +6,7 @@ import { chatInView, contactInView } from "@/store/accountScope";
 import type { LeadCandidate } from "@/lib/leadInbox";
 import { isAwaitingReply } from "@/lib/replyStatus";
 import { messageOrderTime } from "@/store/messageOrdering";
+import { deliveryAckRank } from "@/store/bridgeIngestHelpers";
 
 export type ChatSortMode =
   | "recent"
@@ -140,11 +141,21 @@ export function buildChatActivityMapsFromPreviews(
     }
     const bucket = messagesByChatId && Object.hasOwn(messagesByChatId, c.id) ? messagesByChatId[c.id] : undefined;
     const latest = bucket?.length ? latestSidebarMessage(bucket, c.id, c.accountId || c.phoneId || "") : undefined;
+    const receipt = c.lastMessageReceipt?.previewUpdatedAt === c.updatedAt &&
+      c.lastMessageReceipt?.previewBody === c.lastMessage ? c.lastMessageReceipt : undefined;
+    if (receipt && (!latest || messageOrderTime(latest) < receipt.sentAt)) {
+      lastMsgAtByChat.set(c.id, receipt.sentAt);
+      lastBodyByChat.set(c.id, receipt.body);
+      lastDirByChat.set(c.id, "out");
+      lastDeliveryStatusByChat.set(c.id, receipt.status);
+      continue;
+    }
     if (latest) {
       lastMsgAtByChat.set(c.id, latest.sentAt);
       lastBodyByChat.set(c.id, latest.body);
       lastDirByChat.set(c.id, latest.direction);
-      lastDeliveryStatusByChat.set(c.id, latest.deliveryStatus);
+      lastDeliveryStatusByChat.set(c.id, receipt?.messageId === latest.id &&
+        deliveryAckRank(receipt.status) > deliveryAckRank(latest.deliveryStatus) ? receipt.status : latest.deliveryStatus);
     }
   }
   // 2) 有消息库时：用「真实最后一条」覆盖时间/正文（对齐官方按最后消息排序）

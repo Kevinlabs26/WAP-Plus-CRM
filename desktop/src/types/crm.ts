@@ -122,6 +122,14 @@ export interface ChatPreview {
   lastMessage: string;
   /** 最后一条真实消息方向，用于判断是否仍等待我回复 */
   lastMessageDirection?: "in" | "out";
+  lastMessageReceipt?: {
+    messageId: string;
+    sentAt: string;
+    body: string;
+    status: MessageDeliveryStatus;
+    previewUpdatedAt: string;
+    previewBody: string;
+  };
   /** Local handling acknowledgement; a newer customer message reopens the task. */
   replyHandledAt?: string;
   /** Latest unanswered inbound timestamp; empty means a successful reply was sent. */

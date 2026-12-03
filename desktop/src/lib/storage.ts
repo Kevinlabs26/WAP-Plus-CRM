@@ -684,11 +684,13 @@ export function clearStoredRemoteMessages(
 }
 
 /** 回执同时更新冷历史；与快照保存共用队列。 */
-export function updateStoredMessageAcks(items: import("@shared/protocol").MessageAckItem[], accountId: string): Promise<Message[]> {
+export type StoredMessageAck = Message & { sidebarTail?: boolean };
+
+export function updateStoredMessageAcks(items: import("@shared/protocol").MessageAckItem[], accountId: string): Promise<StoredMessageAck[]> {
   if (!items.length) return Promise.resolve([]);
   const run = saveQueue.then(async () => {
     if (await resolveStorageEngine() !== "sqlite") return [];
-    const updated = await tryInvoke<Message[]>("db_update_message_acks", { items, accountId });
+    const updated = await tryInvoke<StoredMessageAck[]>("db_update_message_acks", { items, accountId });
     if (!updated) throw new Error("SQLite 消息回执更新失败");
     return updated;
   });

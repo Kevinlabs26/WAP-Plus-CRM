@@ -1,5 +1,5 @@
 import type { MessageAckItem } from "@shared/protocol";
-import type { Message } from "@/types/crm";
+import type { ChatPreview, Message } from "@/types/crm";
 
 export function ingestString(value: unknown, max = 500): string {
   return typeof value === "string"
@@ -46,6 +46,20 @@ export function deliveryAckRank(s?: string): number {
     default:
       return 0;
   }
+}
+
+export function withChatPreviewReceipt(chat: ChatPreview, message: Message): ChatPreview {
+  const owner = chat.accountId || chat.phoneId;
+  const status = message.deliveryStatus;
+  if (!status || !owner || owner !== (message.accountId || message.deviceId) ||
+      message.direction !== "out") return chat;
+  const previous = chat.lastMessageReceipt;
+  if (previous?.messageId === message.id &&
+      (previous.status === status && previous.previewUpdatedAt === chat.updatedAt && previous.previewBody === chat.lastMessage ||
+        deliveryAckRank(previous.status) >= 3 &&
+        deliveryAckRank(previous.status) > deliveryAckRank(status))) return chat;
+  return { ...chat, lastMessageReceipt: { messageId: message.id, sentAt: message.sentAt, body: message.body,
+    status, previewUpdatedAt: chat.updatedAt, previewBody: chat.lastMessage } };
 }
 
 export function receiptRecipient(value?: string | null): string {

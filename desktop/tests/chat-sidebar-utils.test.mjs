@@ -18,6 +18,21 @@ const mod = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`
 );
 
+test("a cold chat shows its last message receipt before it is opened", () => {
+  const sentAt = "2026-12-03T20:25:00.000Z";
+  const chat = { id: "c", accountId: "wa-a", updatedAt: "2026-12-03T20:30:00Z", lastMessage: "old preview", lastMessageDirection: "out" };
+  const coldStatus = preview => mod.buildChatActivityMapsFromPreviews([preview], undefined, {}).lastDeliveryStatusByChat.get(chat.id);
+  const receipt = { messageId: "m", sentAt, body: "hello", status: "delivered",
+    previewUpdatedAt: chat.updatedAt, previewBody: chat.lastMessage };
+  assert.equal(coldStatus({ ...chat, lastMessageReceipt: receipt }), "delivered");
+  assert.equal(coldStatus({ ...chat, lastMessageReceipt: { ...receipt, status: "read" } }), "read");
+  assert.equal(coldStatus({ ...chat, lastMessageReceipt: receipt, lastMessage: "new reply" }), undefined);
+  const older = { id: "old", chatId: "c", accountId: "wa-a", direction: "in", body: "older", sentAt: "2026-12-03T20:24:00.000Z" };
+  const withOlderHistory = mod.buildChatActivityMapsFromPreviews([{ ...chat, lastMessageReceipt: receipt }], undefined, { c: [older] });
+  assert.equal(withOlderHistory.lastBodyByChat.get(chat.id), "hello");
+  assert.equal(withOlderHistory.lastDeliveryStatusByChat.get(chat.id), "delivered");
+});
+
 test("sidebar activity includes sent campaigns and schedules but excludes system notices", () => {
   for (const systemKind of ['broadcast_campaign', 'scheduled_message', 'scheduled_plan']) {
     const message = { id: 'sent', chatId: 'chat', direction: 'out', body: 'sent text',

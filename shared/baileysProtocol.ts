@@ -11,7 +11,7 @@ import versions from "./baileys-versions.json" with { type: "json" };
 export const BAILEYS_BRIDGE_PROTOCOL_VERSION =
   versions.BAILEYS_BRIDGE_PROTOCOL_VERSION as 4;
 export const BAILEYS_LIBRARY_VERSION =
-  versions.BAILEYS_LIBRARY_VERSION as "7.0.0-rc14";
+  versions.BAILEYS_LIBRARY_VERSION as "7.0.1";
 
 export type BaileysConnectionState =
   | "starting"

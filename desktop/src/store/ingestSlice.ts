@@ -8,6 +8,7 @@ import {
   parseMessageAck,
   ingestObject,
   ingestString,
+  withChatPreviewReceipt,
 } from "./bridgeIngestHelpers";
 import { applyPresenceUpdate } from "./presenceIngest";
 import { applyDeviceHello, applyDeviceStatus } from "./deviceIngest";
@@ -46,6 +47,7 @@ import {
   updateStoredMessageEdits,
   deleteStoredMessagesByKeys,
   registerChatMessageReplacements,
+  type StoredMessageAck,
 } from "@/lib/storage";
 import { noteMainThreadWork, syncLog } from "@/lib/syncDebug";
 import { isComposerTypingBusy } from "@/lib/composerActivity";
@@ -476,8 +478,7 @@ export function createIngestSlice({
             const outgoingByChat = new Map<string, Message[]>();
             const acks = items.map(parseMessageAck).filter(ack => ack !== undefined);
             messages = applyMessagesAck(messages, acks, deviceId, message => {
-              if (message.deliveryStatus === "failed") return;
-              if (!isConversationMessage(message)) return;
+              if (message.deliveryStatus === "failed" || !isConversationMessage(message)) return;
               const outgoing = outgoingByChat.get(message.chatId);
               if (outgoing) outgoing.push(message);
               else outgoingByChat.set(message.chatId, [message]);
@@ -800,7 +801,7 @@ export function createIngestSlice({
       // 全部块跑完后统一收尾（通知 / 统计 / 落盘），只跑一次
       const finish = async () => {
         const writes: Promise<void>[] = [];
-        const batchReceipts: Message[] = [];
+        const batchReceipts: StoredMessageAck[] = [];
         if (voiceCacheEntries.length) writes.push(cacheMediaUrls(voiceCacheEntries));
         for (const target of clearedRemoteTargets.values()) {
           writes.push(clearStoredRemoteMessages(target.remoteJid, target.accountId, target.before));
@@ -825,12 +826,28 @@ export function createIngestSlice({
             ...(state.settings.scheduledPlans || []).flatMap(plan => plan.items.flatMap(item => [item.messageId, ...(item.messageIds || [])])),
           ]);
           const additions = [];
+          const receiptsByChat = new Map<string, Message[]>();
           for (const message of batchReceipts) {
-            if (!tracked.has(message.id) || known.has(message.id)) continue;
+            if (message.sidebarTail === true) {
+              const receipts = receiptsByChat.get(message.chatId);
+              if (receipts) receipts.push(message);
+              else receiptsByChat.set(message.chatId, [message]);
+            }
+            if ((message.systemKind !== "scheduled_plan" && message.systemKind !== "broadcast_campaign") ||
+                !tracked.has(message.id) || known.has(message.id)) continue;
             known.add(message.id);
             additions.push(message);
           }
-          return additions.length ? {messages: [...state.messages, ...additions]} : state;
+          let chatsChanged = false;
+          const chats = receiptsByChat.size ? state.chats.map(chat => {
+            const next = receiptsByChat.get(chat.id)?.reduce(withChatPreviewReceipt, chat) ?? chat;
+            if (next !== chat) chatsChanged = true;
+            return next;
+          }) : state.chats;
+          return additions.length || chatsChanged ? {
+            ...(additions.length ? { messages: [...state.messages, ...additions] } : {}),
+            ...(chatsChanged ? { chats } : {}),
+          } : state;
         });
         const welcome = buildGroupWelcomeQueue(get(), events);
         if (welcome?.capacitySkipped) get().pushToast(`入群欢迎队列已满，${welcome.capacitySkipped} 次入群未安排发送`, "error");
