@@ -10,6 +10,7 @@ import makeWASocket, {
 } from "baileys";
 import { useEncryptedMultiFileAuthState } from "./encryptedAuthState.mjs";
 import { createWhatsAppWebVersionResolver } from "./whatsappWebVersion.mjs";
+import { continueOfflineCatchup } from "./offlineCatchup.mjs";
 import pino from "pino";
 import QRCode from "qrcode";
 import { json, requestBody } from "./httpUtil.mjs";
@@ -807,6 +808,7 @@ async function connectInternal(opts = {}) {
       },
     });
     socket = sock;
+    continueOfflineCatchup(sock, () => !eventSpool.health.blocked, logger);
 
     sock.ev.on("creds.update", (update) => {
       if (update?.me) {
