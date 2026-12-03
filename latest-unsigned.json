@@ -1,13 +1,13 @@
 {
-  "version": "0.1.98",
+  "version": "0.1.99",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUOWgvb3ZtN0psekNRZUdVcTQrR3RGUWYzVVNyWW4yVFZzdVVMMGhkajJMeEptVnQ5MkpLR3ZIeGx5bksrYXRkK2M0VFppRkg4YkFmYmdadkRhMmVTVFFwWnk5NkhmSmd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzEzMTIwCWZpbGU6V0FQIFBsdXMgQ1JNLmFwcC50YXIuZ3oJdmVyc2lvbjowLjEuOTgKcUh0dkpuYTVNbjN0M0NyUXVaVWJ6UExIZ3FUUFFYSlZkdEhFTEtWbEZZSVdGQUZFWUFSbE1SREdibVFmanhQR2dwUmZMaVkxU0t0V21MUkExTFl2Q2c9PQo=",
-      "url": "https://github.com/Kevinlabs26/WAP-Plus-CRM/releases/download/v0.1.98/WAP-Plus-CRM-0.1.98-macOS-arm64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUOWgvb3ZtN0psekROUlRiSGtvV1BrVU1VL2RmbStuM1Y0UGI1Z3kxMnBWUithZnU5NHVBd1RmRUtBN0ROczhYTCtzUFdIU1dEOXl3TFlrUklVZ3lDZDNqNUYxQmxoZGc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzM1NTQ5CWZpbGU6V0FQIFBsdXMgQ1JNLmFwcC50YXIuZ3oJdmVyc2lvbjowLjEuOTkKRW1hTXBDWTJEMS9FL2FYM0JnUVlkVlNWTjRRZHZVVHNFS2EyUEdabVBZREF1OHRkQmphMmVVMy9YOXErajc3bmxSNCt4ZDV0a0VCRktsaHZaeHdRQkE9PQo=",
+      "url": "https://github.com/Kevinlabs26/WAP-Plus-CRM/releases/download/v0.1.99/WAP-Plus-CRM-0.1.99-macOS-arm64.app.tar.gz"
     },
     "darwin-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUOWgvb3ZtN0psek1mMzNpWDZmZzhmUVQxcTgwaHRwWTc5dmhuVkJGbStpdHpoYXpnbUV3aHRYeWxGVkkycXFTKytmQlhkL1ZySkhna2ExeHlwK25XZzdEeStOQ0NSS0EwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzE0MTY3CWZpbGU6V0FQIFBsdXMgQ1JNLmFwcC50YXIuZ3oJdmVyc2lvbjowLjEuOTgKc2pxY2lUaE11QjJlb2VrU3hMdXhvaVRSN3BBbkRCR1NHMVVwdTc5RjhLMjZIRXJrSS85NlgwejZuSlNxa1lDbEg1Ymxvc2Ixa1htdUdwS00xTUlBQWc9PQo=",
-      "url": "https://github.com/Kevinlabs26/WAP-Plus-CRM/releases/download/v0.1.98/WAP-Plus-CRM-0.1.98-macOS-x86_64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUOWgvb3ZtN0psekN5cXJWVERRZm1aK1R5MUc2M3ljSGFlc05mRXpyTGJBUnBmRFRvVXhjOWRXeGpraG5IdEhYcm9hczhrcEE0N3VuNGt5Uk1QbW5IVXcxdWd0NERhMXcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzM2Njg2CWZpbGU6V0FQIFBsdXMgQ1JNLmFwcC50YXIuZ3oJdmVyc2lvbjowLjEuOTkKTWVTUXZvUXoxRXNrMmhqVzBPQ2xaN0FaTjdmSXZmWmJOZzF0WStCR3o0UldDWU9Uak5scjdGNXBiZ2dvOXdUd2pDQmsvZWx5UnNOWGxtQU5BYmd1RGc9PQo=",
+      "url": "https://github.com/Kevinlabs26/WAP-Plus-CRM/releases/download/v0.1.99/WAP-Plus-CRM-0.1.99-macOS-x86_64.app.tar.gz"
     }
   }
 }
