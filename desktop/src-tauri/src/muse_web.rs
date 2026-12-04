@@ -20,6 +20,18 @@ const WORKSPACE_SIDEBAR_WIDTH: f64 = 260.0;
 const WORKSPACE_HEADER_HEIGHT: f64 = 76.0;
 const ACCOUNT_POOL_FILE: &str = "muse-web-account-pool.json";
 const SIDE_CHAT_CLEANUPS_FILE: &str = "muse-web-side-chat-cleanups.json";
+
+fn muse_navigation_origin(url: &url::Url) -> Option<String> {
+    matches!(url.scheme(), "https" | "http").then(|| url.origin().ascii_serialization())
+}
+
+fn trace_muse_navigation(event: &str, url: &url::Url) {
+    if std::env::var("WAP_MUSE_TRACE_ORIGIN").as_deref() == Ok("1") {
+        if let Some(origin) = muse_navigation_origin(url) {
+            tracing::info!(event, %origin, "Muse webview origin");
+        }
+    }
+}
 const MUSE_WORKSPACE_COPY_PATH_SCRIPT: &str = r#"(()=>{
 const install=()=>{
 if(window.__museWorkspaceCopyPathInstalled||!document.documentElement)return;window.__museWorkspaceCopyPathInstalled=true;
@@ -927,8 +939,14 @@ fn muse_window_for(
     .visible(visible)
     .focused(visible)
     .data_directory(dir)
-    .on_navigation(|url| matches!(url.scheme(), "https" | "http"))
-    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Allow);
+    .on_navigation(|url| {
+        trace_muse_navigation("navigation", url);
+        matches!(url.scheme(), "https" | "http")
+    })
+    .on_new_window(|url, _| {
+        trace_muse_navigation("popup", &url);
+        tauri::webview::NewWindowResponse::Allow
+    });
     #[cfg(target_os = "macos")]
     let builder = if muse_has_isolated_profiles() {
         builder
@@ -1074,8 +1092,14 @@ async fn open_or_update_muse_workspace(
         .initialization_script(MUSE_WORKSPACE_COPY_PATH_SCRIPT)
         .data_directory(directory)
         .focused(false)
-        .on_navigation(|url| matches!(url.scheme(), "https" | "http"))
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Allow);
+        .on_navigation(|url| {
+            trace_muse_navigation("navigation", url);
+            matches!(url.scheme(), "https" | "http")
+        })
+        .on_new_window(|url, _| {
+            trace_muse_navigation("popup", &url);
+            tauri::webview::NewWindowResponse::Allow
+        });
         #[cfg(target_os = "macos")]
         let content = if muse_has_isolated_profiles() {
             content
@@ -2295,6 +2319,20 @@ pub fn muse_web_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn muse_trace_excludes_login_url_secrets() {
+        let url = url::Url::parse(
+            "https://user:password@example.com:8443/callback?code=secret#token",
+        )
+        .unwrap();
+        assert_eq!(
+            muse_navigation_origin(&url).as_deref(),
+            Some("https://example.com:8443")
+        );
+        let opaque_url = url::Url::parse("data:text/plain,secret").unwrap();
+        assert_eq!(muse_navigation_origin(&opaque_url), None);
+    }
     #[test]
     fn account_pool_migrates_the_current_login_and_adds_isolated_profiles() {
         let root = std::env::temp_dir().join(format!("wap-muse-pool-{}", uuid::Uuid::new_v4()));

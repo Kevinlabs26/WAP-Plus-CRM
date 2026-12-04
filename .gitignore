@@ -53,6 +53,11 @@ coverage
 
 # Misc
 *.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
 key.pem
 cert.pem
 

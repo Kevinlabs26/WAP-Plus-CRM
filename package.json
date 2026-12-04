@@ -1,7 +1,7 @@
 {
   "name": "wap-plus",
   "private": true,
-  "version": "0.1.100",
+  "version": "0.1.101",
   "packageManager": "npm@10.9.8",
   "type": "module",
   "description": "WAP Plus CRM monorepo (desktop + baileys sidecar)",
@@ -26,6 +26,7 @@
     "install:all": "npm install"
   },
   "overrides": {
+    "ws": "8.23.1",
     "@esbuild-kit/core-utils": {
       "esbuild": "^0.25.4"
     },

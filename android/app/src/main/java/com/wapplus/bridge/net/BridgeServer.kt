@@ -140,7 +140,7 @@ class BridgeServer(
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "client closed: ${e.message}")
+            Log.w(TAG, "client closed: ${e.javaClass.simpleName}")
         } finally {
             clients.remove(socket)
             connections.remove(socket)
