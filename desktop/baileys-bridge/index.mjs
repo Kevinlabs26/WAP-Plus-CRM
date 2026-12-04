@@ -4,9 +4,13 @@ import { rm, stat, rename } from "node:fs/promises";
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  getBinaryNodeChildren,
+  jidNormalizedUser,
   proto,
-  useMultiFileAuthState,
 } from "baileys";
+import { useEncryptedMultiFileAuthState } from "./encryptedAuthState.mjs";
+import { createWhatsAppWebVersionResolver } from "./whatsappWebVersion.mjs";
+import { continueOfflineCatchup } from "./offlineCatchup.mjs";
 import pino from "pino";
 import QRCode from "qrcode";
 import { json, requestBody } from "./httpUtil.mjs";
@@ -27,9 +31,11 @@ import {
 } from "./jidUtils.mjs";
 import { buildPresencePush } from "./presenceHandler.mjs";
 import { startBaileysHttpServer } from "./httpServer.mjs";
+import { sendWithAcknowledgement, sendRejectionCode, sendRejectionReason } from "./sendAcknowledgement.mjs";
+import { createRecentRecipientReceipts, directReceiptAlternate, strongerReceipt } from "./deliveryReceipts.mjs";
 import { createGroupService } from "./groupService.mjs";
 import { createGroupWriteService } from "./groupWriteService.mjs";
-import { attachGroupParticipantEvents } from "./groupEvents.mjs";
+import { attachGroupParticipantEvents, liveGroupJoin } from "./groupEvents.mjs";
 import { attachGroupJoinRequestEvents } from "./groupJoinRequestEvents.mjs";
 import { attachMessageLifecycleEvents } from "./messageLifecycleEvents.mjs";
 import { attachChatLifecycleEvents } from "./chatLifecycleEvents.mjs";
@@ -52,6 +58,7 @@ import {
 } from "./protocol.mjs";
 
 const parentPid = Number(process.env.WAP_PARENT_PID || 0);
+const whatsAppWebVersion = createWhatsAppWebVersionResolver();
 if (parentPid > 0) {
   const parentWatch = setInterval(() => {
     try {
@@ -86,7 +93,8 @@ try {
   if(exists)throw Error("发现两份同步缓存，已保留原文件；请先排查缓存目录冲突");
   await rename(`${authDir}/sync-events`,syncDirectory);
 }catch(error){if(error.code!=="ENOENT")throw error;}
-const eventSpool = await createEventSpool(syncDirectory,Buffer.from(spoolKeyHex,"hex"),{onPause:pauseForStorage});
+const masterKeyBuffer = Buffer.from(spoolKeyHex, "hex");
+const eventSpool = await createEventSpool(syncDirectory, masterKeyBuffer, {onPause:pauseForStorage});
 delete process.env.WAP_SYNC_KEY_HEX;
 const deletionJournal = createDeletionJournal(authDir);
 
@@ -123,6 +131,7 @@ const contacts = new Map();
 // ponytail: runtime cache only; SQLite owns full CRM history, so cap this map
 // to prevent full-history sync from growing the sidecar indefinitely.
 const messages = new BoundedMessageMap(20_000);
+const recentRecipientReceipts = createRecentRecipientReceipts();
 const labels = new Map();
 const chatLabelIds = new Map();
 const products = new Map();
@@ -200,7 +209,15 @@ async function requestFullHistorySync() {
   }
   const now = Date.now();
   const cooldownMs = Math.max(0, 120_000 - (now - lastFullHistoryRequestAt));
-  if (cooldownMs > 0) return { requested: false, cooldownMs };
+  if (cooldownMs > 0) {
+    scheduleDeferredFullHistorySync(cooldownMs);
+    return {
+      requested: false,
+      deferred: true,
+      cooldownMs,
+      warning: `历史同步请求处于冷却期，已排队，约 ${Math.ceil(cooldownMs / 1000)} 秒后重试。`,
+    };
+  }
   const requestId = `wap-${accountId}-${now}`;
   const peerMessageId = await socket.sendPeerDataOperationMessage({
     peerDataOperationRequestType:
@@ -390,6 +407,7 @@ const {
 } = createMessageIngest({
   contacts,
   messages,
+  recentRecipientReceipts,
   isSelfJid,
   upsertContact,
   mergeHumanName,
@@ -408,7 +426,9 @@ function recoverChatLastMessages(chats, source) {
   const recovered = [];
   for (const raw of extractChatLastMessages(chats)) {
     const id = raw.key.id;
-    const item = messages.get(id) || ingestMessage(raw);
+    const cached = messages.get(id);
+    const item = raw.status >= proto.WebMessageInfo.Status.DELIVERY_ACK || raw.userReceipt?.length
+      ? ingestMessage(raw) || cached : cached || ingestMessage(raw);
     if (item) recovered.push(item);
   }
   if (recovered.length) {
@@ -726,6 +746,10 @@ async function connect(opts = {}) {
   return wrapped;
 }
 
+function hasPendingPhonePairing(creds) {
+  return Boolean(creds?.pairingCode && !creds.account && !creds.registered);
+}
+
 async function connectInternal(opts = {}) {
   const myGen = ++connectGeneration;
   if (connecting) {
@@ -748,13 +772,26 @@ async function connectInternal(opts = {}) {
       qrDataUrl = "";
     }
 
-    const { state, saveCreds } = await useMultiFileAuthState(authDir);
+    const { state, saveCreds } = await useEncryptedMultiFileAuthState(
+      authDir,
+      masterKeyBuffer
+    );
     if (myGen !== connectGeneration) return;
+    // Baileys uses creds.me to choose login over registration.
+    if (hasPendingPhonePairing(state.creds)) {
+      delete state.creds.me;
+      delete state.creds.pairingCode;
+      await saveCreds();
+      if (myGen !== connectGeneration) return;
+    }
     authMe = state.creds.me || undefined;
 
+    const version = await whatsAppWebVersion.resolve();
+    if (myGen !== connectGeneration) return;
     const sock = makeWASocket({
       auth: state,
       logger,
+      version,
       // Desktop 子平台会被 WhatsApp 立即以 428 终止；Web 浏览器指纹可正常登录。
       browser: Browsers.ubuntu("Chrome"),
       // shortcut: request recent history only; revisit if WhatsApp accepts the Desktop fingerprint without 428.
@@ -771,6 +808,7 @@ async function connectInternal(opts = {}) {
       },
     });
     socket = sock;
+    continueOfflineCatchup(sock, () => !eventSpool.health.blocked, logger);
 
     sock.ev.on("creds.update", (update) => {
       if (update?.me) {
@@ -895,6 +933,8 @@ async function connectInternal(opts = {}) {
     });
     attachGroupParticipantEvents(sock, {
       getSocket: () => sock,
+      resolvePnJid,
+      getCachedParticipants: (jid) => groupMetadataCache.get(jid)?.value?.participants,
       contacts,
       messages,
       upsertContact,
@@ -1221,6 +1261,10 @@ async function connectInternal(opts = {}) {
         .catch((error) => console.error("[sync] history processing failed", error));
     });
     sock.ev.on("messages.upsert", ({ messages: incoming, type }) => {
+      for (const message of incoming || []) {
+        const join = liveGroupJoin(message, type, proto.WebMessageInfo.StubType, isSelfJid);
+        if (join) push("messages.sync", { ...join, items: [], live: true, source: "group-welcome-live" });
+      }
       const items = (incoming || []).map(ingestMessage).filter(Boolean);
       if (!items.length) return;
       const live = type === "notify" || type === "append" || !type;
@@ -1268,50 +1312,75 @@ async function connectInternal(opts = {}) {
     sock.ev.on("messages.update", (updates) => {
       if (!Array.isArray(updates) || !updates.length) return;
       const items = [];
+      const edits = [];
       for (const u of updates) {
         const key = u?.key;
+        const edited = u?.update?.message?.editedMessage?.message;
+        const body = edited?.conversation ?? edited?.extendedTextMessage?.text;
+        if (key?.id && key.remoteJid && typeof body === "string" && body.trim()) {
+          const timestamp = Number(u.update.messageTimestamp);
+          const editedAt = Number.isFinite(timestamp) && timestamp > 0 ? timestamp : 0;
+          edits.push({ id: key.id, remoteJid: key.remoteJid, fromMe: Boolean(key.fromMe), body: body.slice(0, 20_000), editedAt });
+        }
         const st = u?.update?.status;
-        if (!key?.id || st == null) continue;
-        let ack = "sent";
-        if (st >= 5) ack = "played";
-        else if (st >= 4) ack = "read";
-        else if (st >= 3) ack = "delivered";
-        else if (st >= 2) ack = "server";
+        if (!key?.id || !key.remoteJid || key.fromMe !== true) continue;
+        const status = proto.WebMessageInfo.Status;
+        const ack = {
+          [status.ERROR]: "failed",
+          [status.SERVER_ACK]: "server",
+        }[st];
+        if (!ack) continue;
+        const rejectionCode = sendRejectionCode(u.update.messageStubParameters?.[0]);
         items.push({
           id: key.id,
-          remoteJid: key.remoteJid,
-          fromMe: Boolean(key.fromMe),
+          remoteJid: jidNormalizedUser(key.remoteJid),
+          fromMe: true,
           status: st,
           ack,
+          ...(ack === "failed" ? { rejectionCode, error: sendRejectionReason(rejectionCode) } : {}),
         });
       }
+      if (edits.length) push("messages.edit", { items: edits });
       if (items.length) {
         push("messages.ack", { items, source: "messages.update" });
       }
     });
 
-    sock.ev.on("message-receipt.update", (updates) => {
-      if (!Array.isArray(updates) || !updates.length) return;
-      const items = [];
-      for (const u of updates) {
-        const key = u?.key;
-        const receipt = u?.receipt;
-        if (!key?.id) continue;
-        // receipt 可能含 receiptTimestamp / readTimestamp
-        let ack = "";
-        if (receipt?.playedTimestamp != null) ack = "played";
-        else if (receipt?.readTimestamp != null) ack = "read";
-        else if (receipt?.receiptTimestamp != null) ack = "delivered";
-        if (!ack) continue;
-        items.push({
-          id: key.id,
-          remoteJid: key.remoteJid,
-          fromMe: Boolean(key.fromMe),
-          ack,
+    // Raw receipts distinguish recipient delivery from sender and read-self updates.
+    sock.ws.on("CB:receipt", async node => {
+      const { id, from, type, participant, recipient } = node.attrs;
+      if (!id || !from || recipient || isSelfJid(participant || from)) return;
+      if (isIgnoredJid(from) || (from.endsWith("@g.us") && !participant)) return;
+      const ack = type === undefined ? "delivered" : type === "read" ? "read" : type === "played" ? "played" : "";
+      if (!ack) return;
+      const remoteJid = jidNormalizedUser(from);
+      if (!remoteJid) return;
+      const ids = [id, ...getBinaryNodeChildren(node.content?.[0], "item").map(child => child.attrs.id).filter(Boolean)];
+      const publish = (recipient, messageIds) => {
+        const items = messageIds.map(id => {
+          const verified = recentRecipientReceipts.remember(recipient, id, ack);
+          const cached = messages.get(id);
+          if (cached?.waKey?.fromMe === true &&
+              [cached.waKey.remoteJid, cached.waKey.remoteJidAlt].some(jid => jidNormalizedUser(jid) === recipient)) {
+            cached.waReceiptStatus = strongerReceipt(cached.waReceiptStatus, verified);
+          }
+          return { id, remoteJid: recipient, fromMe: true, ack: verified };
         });
-      }
-      if (items.length) {
         push("messages.ack", { items, source: "receipt" });
+      };
+      publish(remoteJid, ids);
+      if (from.endsWith("@g.us")) return;
+      try {
+        // Reverse LID lookup reads this account's existing protocol mapping without a network request.
+        const lid = remoteJid.endsWith("@lid") ? remoteJid
+          : jidNormalizedUser(contacts.get(remoteJid)?.lidJid || messages.get(id)?.waKey?.remoteJid);
+        if (!lid.endsWith("@lid")) return;
+        const pn = jidNormalizedUser(await resolvePnJid(lid));
+        if (myGen !== connectGeneration) return;
+        const alternate = directReceiptAlternate(remoteJid, lid === remoteJid ? pn : pn === remoteJid ? lid : undefined);
+        if (alternate && !isSelfJid(alternate)) publish(alternate, ids);
+      } catch {
+        // The directly matched receipt already reached the desktop.
       }
     });
 
@@ -1344,7 +1413,7 @@ async function connectInternal(opts = {}) {
       if (myGen !== connectGeneration) return;
       // 已登录时偶发 qr 刷新：不要把状态打成 qr（否则前端变「点此扫码」）
       if (update.qr) {
-        const hadSession = Boolean(sock.authState?.creds?.me || sock.user);
+        const hadSession = Boolean(sock.user) && !hasPendingPhonePairing(sock.authState?.creds);
         if (!hadSession) {
           connection = "qr";
           lastError = "";
@@ -1391,12 +1460,17 @@ async function connectInternal(opts = {}) {
         setTimeout(() => void hydrateGroupSubjects(), 2_500);
       }
       if (update.connection === "close") {
-        const statusCode = update.lastDisconnect?.error?.output?.statusCode;
+        const disconnectError = update.lastDisconnect?.error;
+        const statusCode = disconnectError?.output?.statusCode;
         const errMsg =
-          update.lastDisconnect?.error?.message ||
-          String(update.lastDisconnect?.error || "Connection Terminated");
+          disconnectError?.message ||
+          String(disconnectError || "Connection Terminated");
         lastError = errMsg;
         lastDisconnectAt = Date.now();
+        if (statusCode === 405) {
+          whatsAppWebVersion.rejected();
+          logger.warn({ statusCode, version: version.join(".") }, "WhatsApp Web version rejected");
+        }
         if (statusCode === DisconnectReason.connectionReplaced) {
           connection = "error";
           qrDataUrl = "";
@@ -1404,13 +1478,13 @@ async function connectInternal(opts = {}) {
           clearTimeout(reconnectTimer);
           return;
         }
-        const loggedOut =
-          statusCode === DisconnectReason.loggedOut || statusCode === 401;
-        // badSession 才清；403 有时是临时限制，勿动辄清 auth
-        const shouldClear =
-          loggedOut || statusCode === DisconnectReason.badSession;
+        // Baileys maps unrecognized stream errors to badSession, including status acknowledgements.
+        const statusAck = disconnectError?.data?.tag === "ack" &&
+          disconnectError.data.attrs?.class === "status";
+        const sessionRejected = statusCode === DisconnectReason.loggedOut ||
+          (statusCode === DisconnectReason.badSession && !statusAck);
 
-        if (shouldClear) {
+        if (sessionRejected) {
           connection = "logged_out";
           qrDataUrl = "";
           // 桌面端重新扫码会先停止整个旧进程；不能在旧消息缓存上创建新身份。
@@ -1445,6 +1519,7 @@ function resolveSendJid(address) {
   const addr = String(address || "").trim();
   if (!addr) return Promise.resolve("");
   if (addr.endsWith("@g.us")) return Promise.resolve(addr);
+  if (/^\+[1-9]\d{6,14}$/.test(addr)) return Promise.resolve(`${addr.slice(1)}@s.whatsapp.net`);
   if (
     addr.includes("@lid") ||
     (!addr.includes("@") &&
@@ -1479,13 +1554,27 @@ async function requestPairingCode(phoneNumber) {
   if (!/^\d{7,15}$/.test(digits) || /[^\d+\s().-]/.test(raw)) {
     throw new Error("手机号必须包含国家码，且只允许数字、空格、+、括号或短横线");
   }
-  if (!socket || !["starting", "qr", "reconnecting"].includes(connection)) {
-    throw new Error("请先启动未登录的 WhatsApp 会话");
-  }
-  if (socket.authState?.creds?.registered || socket.user) {
+  if (connectPromise) await connectPromise;
+  const currentSocket = socket;
+  const creds = currentSocket?.authState?.creds;
+  if (connection === "connected" || creds?.account || creds?.registered ||
+      (currentSocket?.user && !hasPendingPhonePairing(creds))) {
     throw new Error("当前会话已经登录");
   }
-  return { phoneNumber: digits, code: await socket.requestPairingCode(digits) };
+  if (!currentSocket || !["starting", "qr", "reconnecting"].includes(connection)) {
+    throw new Error("WhatsApp 登录会话尚未就绪，请重试");
+  }
+  if (connection !== "qr") {
+    try {
+      await currentSocket.waitForConnectionUpdate(update => Boolean(update.qr || update.isNewLogin || update.connection === "open"), 20_000);
+    } catch {
+      throw new Error("WhatsApp 登录连接尚未就绪，请重试");
+    }
+  }
+  if (currentSocket !== socket || connection !== "qr" || !currentSocket.ws.isOpen) {
+    throw new Error("WhatsApp 登录会话已变化，请重试");
+  }
+  return { phoneNumber: digits, code: await currentSocket.requestPairingCode(digits) };
 }
 
 async function checkWhatsAppNumbers(numbers) {
@@ -1537,8 +1626,9 @@ async function updatePrivacySettings(patch = {}) {
 
 function statusPayload() {
   const syncStorage = eventSpool.health;
-  const socketUser = socket?.user || null;
-  const credentialUser = authMe || null;
+  const pendingPairing = hasPendingPhonePairing(socket?.authState?.creds);
+  const socketUser = pendingPairing ? null : socket?.user || null;
+  const credentialUser = pendingPairing ? null : authMe || null;
   const user = socketUser || credentialUser
     ? {
         ...(credentialUser || {}),
@@ -1558,11 +1648,11 @@ function statusPayload() {
     capabilities: { nativeVideo: true, nativeVideoStream: true, documentStream: true },
     qrDataUrl: connection === "qr" ? qrDataUrl : "",
     user,
-    lastError,
+    lastError: syncStorage.receivingPaused ? syncStorage.warning : lastError,
     hasQr: connection === "qr" && Boolean(qrDataUrl),
     reconnectAttempts,
     lastDisconnectAt,
-    signedIn: connection !== "logged_out" && (Boolean(me) || connection === "connected" || connection === "reconnecting"),
+    signedIn: connection !== "logged_out" && (Boolean(me) || connection === "connected"),
     presenceEventCount,
     lastPresenceDebug,
     eventCursor: sequence,
@@ -1661,6 +1751,7 @@ function getHttpDeps() {
     fetchAvatarForJids,
     selfJidCandidates,
     resolveSendJid,
+    sendMessage: (jid, content, options) => sendWithAcknowledgement(socket, jid, content, options),
     requestPairingCode,
     checkWhatsAppNumbers,
     getPrivacySettings,

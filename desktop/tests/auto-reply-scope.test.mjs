@@ -7,6 +7,17 @@ const result=await build({stdin:{contents:`export {normalizeLoadedSettings} from
 const {normalizeLoadedSettings,buildSettingsSafe,parseBackupJson}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text+'\n//# sourceURL=auto-reply-scope.js').toString('base64'));
 const folder=(id,mode,chatIds=['a'])=>({id,name:id,chatIds,autoReplyMode:mode,sort:0});
 
+test('a shared folder rule follows the same phone across accounts while a personal override wins',()=>{
+  const state={chats:[{id:'a',contactId:'c1',accountId:'1'},{id:'b',contactId:'c4',accountId:'4'}],
+    contacts:[{id:'c1',phone:'+12345678901'},{id:'c4',phone:'+1 (234) 567-8901'}]};
+  const shared={...folder('Uriel','auto'),scope:{type:'all'}};
+  const settings={aiReplyMode:'manual',chatFolders:[shared]};
+  assert.deepEqual(resolveAutoReplyScope(settings,'b',false,state),{mode:'auto',source:'folder',folderName:'Uriel'});
+  assert.equal(resolveAutoReplyScope({...settings,aiAutoReplyModeByChatId:{b:'manual'}},'b',false,state).source,'chat');
+  assert.equal(resolveAutoReplyScope({...settings,chatFolders:[{...shared,scope:{type:'account'}}]},'b',false,state).mode,'manual');
+  assert.equal(resolveAutoReplyScope(settings,'b',true,state).source,'group');
+});
+
 test('AI sender timezone survives reload and backup while malformed zones revert to computer time',()=>{
   const settings=normalizeLoadedSettings({aiTimeZone:' Europe/Paris '});assert.equal(settings.aiTimeZone,'Europe/Paris');
   const backup=parseBackupJson({version:2,contacts:[{id:'a',name:'A',phone:'12025550100',timeZone:'Asia/Tokyo'}],settingsSafe:buildSettingsSafe(settings)});
@@ -40,7 +51,9 @@ test('large quick reply libraries and custom categories survive reload and backu
  const restored=parseBackupJson({version:2,contacts:[{id:'a',name:'A',phone:'12025550100'}],settingsSafe:buildSettingsSafe(settings)});
  assert.equal(restored.settingsSafe.quickReplies.length,1000);
  assert.deepEqual(normalizeLoadedSettings({quickReplies:[]}).quickReplies,[]);
- assert.equal(normalizeLoadedSettings({quickReplies:[...replies,{...replies[0],id:'extra'}]}).quickReplies.length,1000);
+ const expanded = normalizeLoadedSettings({quickReplies:[...replies,{...replies[0],id:'extra'}]}).quickReplies;
+ assert.equal(expanded.length,1001);
+ assert.equal(expanded.at(-1).id,'extra');
 });
 
 test('quick reply translations survive normalization and backup restore',()=>{
@@ -71,7 +84,7 @@ test('folder prompts survive normalization and backup restore without enabling a
  assert.equal(settings.chatFolders.find(f=>f.id==='profile').aiSystemPrompt,'FOLDER ROLE');
  assert.equal(settings.chatFolders.find(f=>f.id==='blank').aiSystemPrompt,undefined);
  assert.equal(settings.chatFolders.find(f=>f.id==='bad').aiSystemPrompt,undefined);
- assert.equal(settings.chatFolders.find(f=>f.id==='long').aiSystemPrompt.length,6000);
+ assert.equal(settings.chatFolders.find(f=>f.id==='long').aiSystemPrompt.length,7000);
  const restarted=normalizeLoadedSettings(JSON.parse(JSON.stringify(settings)));
  assert.equal(restarted.chatFolders.find(f=>f.id==='profile').aiSystemPrompt,'FOLDER ROLE');
  assert.equal(resolveAutoReplyScope(restarted,'a').mode,'manual');

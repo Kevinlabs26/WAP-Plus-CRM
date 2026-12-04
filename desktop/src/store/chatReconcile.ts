@@ -62,11 +62,12 @@ export function backfillChatPreviewFromMessages(
   const ownerByChat = new Map(chats.map((chat) => [chat.id, chat.accountId || chat.phoneId]));
   const pendingByChat = new Map<string, { at: string; incoming: boolean }>();
   for (const m of messages) {
+    const successful = latestSuccessfulOutgoing(successfulAt.get(m.chatId), m);
+    if (successful) successfulAt.set(m.chatId, successful);
     const owner = m.accountId || m.deviceId;
     const chatOwner = ownerByChat.get(m.chatId);
     if (owner && chatOwner && owner !== chatOwner) continue;
     firstByChat.set(m.chatId, earliestConversationMessage(firstByChat.get(m.chatId), m));
-    const successful=latestSuccessfulOutgoing(successfulAt.get(m.chatId),m);if(successful)successfulAt.set(m.chatId,successful);
     if (isConversationMessage(m)) chatsWithHistory.add(m.chatId);
     if (isConversationOutgoing(m)) chatsWithOutgoing.add(m.chatId);
     if (m.mediaType === "system" || m.systemKind) continue;
@@ -82,7 +83,7 @@ export function backfillChatPreviewFromMessages(
       lastDirection.set(m.chatId, m.direction);
     }
   }
-  if (!lastAt.size && !chatsWithOutgoing.size) return chats;
+  if (!lastAt.size && !chatsWithOutgoing.size && !successfulAt.size) return chats;
   let changed = false;
   const next = chats.map((ch) => {
     const needOutgoing = chatsWithOutgoing.has(ch.id) && !ch.hasOutgoingHistory;
@@ -93,9 +94,15 @@ export function backfillChatPreviewFromMessages(
     const needSuccessful=lastSuccessfulOutgoing&&(Date.parse(lastSuccessfulOutgoing.at)>(Date.parse(ch.lastSuccessfulOutgoing?.at||"")||0));
     const at = lastAt.get(ch.id);
     if (!at) {
-      if (!needOutgoing&&!needSuccessful&&!needFirst) return ch;
+      if (!needOutgoing && !needHistory && !needSuccessful && !needFirst) return ch;
       changed = true;
-      return { ...ch, firstConversationMessage, hasOutgoingHistory: needOutgoing?true:ch.hasOutgoingHistory,lastSuccessfulOutgoing:needSuccessful?lastSuccessfulOutgoing:ch.lastSuccessfulOutgoing };
+      return {
+        ...ch,
+        firstConversationMessage,
+        hasOutgoingHistory: needOutgoing ? true : ch.hasOutgoingHistory,
+        hasMessageHistory: needHistory ? true : ch.hasMessageHistory,
+        lastSuccessfulOutgoing: needSuccessful ? lastSuccessfulOutgoing : ch.lastSuccessfulOutgoing,
+      };
     }
     const body = lastBody.get(ch.id);
     const direction = lastDirection.get(ch.id);

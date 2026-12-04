@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { createContactCreationActions } from "../src/store/contactCreationActions.ts";
 import { restoreLocalContactChats } from "../src/store/localContactChats.ts";
 import {
-  importPhonesToFolder,
   parseFolderPhoneEntries,
 } from "../src/store/importPhonesToFolder.ts";
 import { pruneChatFolderRefs } from "../src/store/chatFolderCleanup.ts";
@@ -79,47 +78,6 @@ assert.equal(new Set(state.chats.map((chat) => chat.id)).size, 2);
 assert.ok(state.chats.every((chat) => chat.accountId === "wa-1"));
 actions.importContacts([{ ...input, phone: "+12025550103" }]);
 assert.equal(contactPersistModes.at(-1), true);
-
-let importedContacts = [];
-let importedChats = [];
-const folderImportPersistModes = [];
-importPhonesToFolder("all", "+12025550133", {
-  getFolder: () => ({
-    id: "all",
-    name: "Prospects",
-    sort: 0,
-    chatIds: [],
-    scope: { type: "all" },
-  }),
-  getContacts: () => importedContacts,
-  getChats: () => importedChats,
-  defaultAccountId: () => "wa-default-send",
-  selectedPhoneId: () => "wa-last-viewed",
-  addContact: (contact) => {
-    const saved = { ...contact, id: "c-default" };
-    importedContacts.push(saved);
-    importedChats.unshift({
-      id: "chat-c-default",
-      contactId: saved.id,
-      contactName: saved.name,
-      lastMessage: "",
-      unread: 0,
-      updatedAt: "2026-01-01",
-      phoneId: saved.boundPhoneId,
-      accountId: saved.accountId,
-    });
-  },
-  prependChat: (chat) => importedChats.unshift(chat),
-  moveChatToFolder() {},
-  recomputeStats() {},
-  persist(immediate) {
-    folderImportPersistModes.push(Boolean(immediate));
-  },
-  pushToast() {},
-});
-assert.equal(importedContacts[0]?.accountId, "wa-default-send");
-assert.equal(importedChats[0]?.accountId, "wa-default-send");
-assert.equal(folderImportPersistModes.at(-1), true);
 
 const collapsed = collapseAllAccountFolderChats(
   [
@@ -223,5 +181,13 @@ assert.equal(mergedChats.chats[0]?.lastMessage, "sent");
 assert.equal(mergedChats.chats[0]?.hasOutgoingHistory, true);
 assert.equal(mergedChats.messages[0]?.chatId, "chat-c-new");
 assert.equal(mergedChats.selectedChatId, "chat-c-new");
+
+const unassignedChat = { ...mergedChats.chats[0], accountId: "", phoneId: "" };
+const pendingChat = { ...mergedChats.chats[0], id: "bridge-chat-c-new" };
+const pendingMessage = { ...mergedChats.messages[0], chatId: pendingChat.id };
+const unassigned = mergeImportedContactChatDuplicates([unassignedChat, pendingChat], [pendingMessage]);
+assert.equal(unassigned.replacements.size, 0);
+assert.equal(unassigned.chats.length, 2);
+assert.equal(unassigned.messages[0].chatId, pendingChat.id);
 
 console.log("folderPhoneImport ok");

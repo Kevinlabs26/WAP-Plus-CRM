@@ -18,6 +18,23 @@ type ContactCreationDeps = {
   resolveStage: (stage: string | undefined) => string;
 };
 
+export function createLocalContact(input: Omit<Contact, "id">, stage: string): Contact {
+  return { ...input, id: `c-${crypto.randomUUID()}`, stage };
+}
+
+export function localContactChat(contact: Contact, updatedAt: string, fallbackPhoneId = ""): ChatPreview {
+  return {
+    id: `chat-${contact.id}`,
+    contactId: contact.id,
+    contactName: contact.name,
+    lastMessage: "",
+    unread: 0,
+    updatedAt,
+    phoneId: contact.boundPhoneId || fallbackPhoneId,
+    accountId: contact.accountId || contact.boundPhoneId || fallbackPhoneId,
+  };
+}
+
 export function createContactCreationActions({
   setState,
   setSelection,
@@ -29,32 +46,14 @@ export function createContactCreationActions({
 }: ContactCreationDeps) {
   return {
     addContact(input: Omit<Contact, "id">) {
-      const id = `c-${crypto.randomUUID()}`;
-      const contact: Contact = { ...input, id, stage: resolveStage(input.stage) };
-      const chatId = `chat-${id}`;
+      const contact = createLocalContact(input, resolveStage(input.stage));
       setState((state) => ({
         contacts: [...state.contacts, contact],
-        chats: [
-          {
-            id: chatId,
-            contactId: id,
-            contactName: contact.name,
-            lastMessage: "",
-            unread: 0,
-            updatedAt: new Date().toISOString(),
-            phoneId: contact.boundPhoneId || state.phones[0]?.id || "",
-            accountId:
-              contact.accountId ||
-              contact.boundPhoneId ||
-              state.phones[0]?.id ||
-              "",
-          },
-          ...state.chats,
-        ],
+        chats: [localContactChat(contact, new Date().toISOString(), state.phones[0]?.id), ...state.chats],
       }));
-      setSelection(id, chatId);
+      setSelection(contact.id, `chat-${contact.id}`);
       setActiveChats();
-      logActivity(id, input.source ? `来源 ${input.source}` : undefined);
+      logActivity(contact.id, input.source ? `来源 ${input.source}` : undefined);
       recomputeStats();
       persist();
     },
@@ -68,16 +67,7 @@ export function createContactCreationActions({
         stage: resolveStage(input.stage),
         tags: input.tags || [],
       }));
-      const newChats: ChatPreview[] = newContacts.map((contact) => ({
-        id: `chat-${contact.id}`,
-        contactId: contact.id,
-        contactName: contact.name,
-        lastMessage: "",
-        unread: 0,
-        updatedAt: now,
-        phoneId: contact.boundPhoneId || "",
-        accountId: contact.accountId || contact.boundPhoneId || "",
-      }));
+      const newChats = newContacts.map(contact => localContactChat(contact, now));
       setState((state) => ({
         contacts: [...state.contacts, ...newContacts],
         chats: [...newChats, ...state.chats],

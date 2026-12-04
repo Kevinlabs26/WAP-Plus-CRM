@@ -149,7 +149,7 @@ function accountHarness({ count = 5, width = 440, widths = {}, focus = `wa-${cou
     disconnect() { observers.delete(this); }
   };
   harness.props = {
-    variant: 'banner', seed: null, contacts: [], chats: [], messages: [], focusAccountId: focus,
+    seed: null, contacts: [], chats: [], messages: [], focusAccountId: focus,
     waAccounts: Array.from({length: count}, (_, i) => ({id: `wa-${i + 1}`, label: `Account ${i + 1}`, status: 'connected'})),
     onOpenThread: () => assert.fail('unexpected thread'), onSelectStartAccount: onSelect,
   };

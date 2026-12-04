@@ -1,6 +1,6 @@
 # Baileys Bridge 协议 v4
 
-实现基线：Baileys `7.0.0-rc14`。共享类型位于 `shared/baileysProtocol.ts` 与 `shared/protocol.ts`。
+实现基线：Baileys `7.0.1`。共享类型位于 `shared/baileysProtocol.ts` 与 `shared/protocol.ts`。
 
 **版本数字 SSOT：** [`shared/baileys-versions.json`](../shared/baileys-versions.json)  
 （`baileysProtocol.ts` 与 `desktop/baileys-bridge/protocol.mjs` 均从此文件读取；改版本先改 JSON，再更新本文与库依赖。）
@@ -10,7 +10,7 @@
 `GET /status`、`GET /events` 和 `POST /sync` 均返回：
 
 - `protocolVersion: 4`（与 `baileys-versions.json` 一致）
-- `baileysVersion: "7.0.0-rc14"`
+- `baileysVersion: "7.0.1"`
 
 桌面端发现协议版本不一致时停止消费并显示明确错误，避免用旧结构静默解析新事件。
 

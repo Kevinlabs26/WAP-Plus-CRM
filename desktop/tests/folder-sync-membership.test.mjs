@@ -8,7 +8,7 @@ const mocks = {
   "zustand/react/shallow": "export const useShallow = selector => selector;",
   "@/store/appStore": "export const useAppStore = Object.assign(selector => selector(globalThis.folderSidebarState), { getState: () => globalThis.folderSidebarState });",
   "./persist": "export const persist = async () => {}; export const scheduleStatsRecompute = () => {};",
-  "@/lib/storage": "export const registerChatMessageReplacements = () => {}; export const clearStoredRemoteMessages = async () => {}; export const deleteStoredMessagesByKeys = async () => {}; export const updateStoredMessageAcks = async () => {}; export const clearStoredChatMessages = async () => {}; export const getMessageFromDb = async () => null; export const searchMessagesInDb = async () => null;",
+  "@/lib/storage": "export const registerChatMessageReplacements = () => {}; export const clearStoredRemoteMessages = async () => {}; export const deleteStoredMessagesByKeys = async () => {}; export const updateStoredMessageEdits = async () => {}; export const updateStoredMessageAcks = async () => {}; export const clearStoredChatMessages = async () => {}; export const getMessageFromDb = async () => null; export const searchMessagesInDb = async () => null;",
 "@/lib/mediaCache": "export const cacheMediaUrls=async(items)=>{for(const item of items)await cacheMediaUrl(item.messageId,item.url);};export const bridgeMessageMediaCacheId = (id, accountId) => accountId + ':' + id; export const cacheMediaUrl = async () => {}; export const dropMediaCache = async () => {};",
   "@/lib/composerActivity": "export const isComposerTypingBusy = () => false;",
   "@/lib/syncDebug": "export const noteMainThreadWork = () => {}; export const syncLog = () => {}; export const isSyncDebugEnabled = () => false;",
@@ -58,6 +58,24 @@ test('incoming leads check hidden accounts before applying the current sidebar v
     assert.equal(sidebar.leadCount,0);
     assert.equal(sidebar.filteredChats.length,0);
   } finally { delete globalThis.folderSidebarState; }
+});
+
+test('a folder send receipt records the sender on the original folder chat without marking that account active', async () => {
+  const originalWindow = globalThis.window;
+  globalThis.window = { setTimeout };
+  try {
+    const contact = { id: 'lead', name: 'New contact', phone: '+12025550100', accountId: 'a' };
+    const chat = { id: 'chat-lead', contactId: contact.id, accountId: 'a', phoneId: 'a', hasMessageHistory: false, lastMessage: '', unread: 0 };
+    const h = groupStore([contact], [chat]);
+    const id = h.state.enqueueOutgoingMessage({ chatId: chat.id, accountId: 'b', phoneE164:contact.phone, body: 'Hello', systemKind: 'scheduled_plan' });
+    h.state.updateMessageDelivery(id, { waMessageId: 'remote-id' });
+    await h.state.ingestBridgeEvents([{ type: 'messages.ack', accountId: 'b', payload: { items: [{ id:'remote-id', ack:'delivered', fromMe:true, remoteJid:'12025550100@s.whatsapp.net' }] } }]);
+    assert.equal(h.state.messages[0].deliveryStatus, 'delivered');
+    assert.equal(h.state.chats[0].hasMessageHistory, false);
+    assert.equal(h.state.chats[0].lastSuccessfulOutgoing?.accountId, 'b');
+  } finally {
+    globalThis.window = originalWindow;
+  }
 });
 
 test('invited group uses the incoming-sync chat ID so the filed thread receives messages',async()=>{

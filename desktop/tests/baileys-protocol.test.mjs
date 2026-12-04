@@ -79,7 +79,7 @@ assert.match(bridgeIndex, /sock\.ev\.on\("labels\.association"/);
 assert.match(bridgeIndex, /eventsDroppedThrough = removed\[removed\.length - 1\]\?\.seq/);
 assert.match(bridgeIndex, /shouldSyncHistoryMessage: \(\) => true/);
 assert.match(bridgeIndex, /FULL_HISTORY_SYNC_ON_DEMAND/);
-assert.match(bridgeIndex, /useMultiFileAuthState\(authDir\)/);
+assert.match(bridgeIndex, /useEncryptedMultiFileAuthState\(\s*authDir,\s*masterKeyBuffer\s*\)/);
 assert.doesNotMatch(bridgeIndex, /auth-state\.json|useAtomicAuthState/);
 assert.match(bridgeIndex, /browser: Browsers\.ubuntu\("Chrome"\)/);
 assert.doesNotMatch(bridgeIndex, /Browsers\.macOS\("Desktop"\)/);
@@ -139,7 +139,7 @@ const sendQueue = readFileSync(
   new URL("../src/components/bridge/SendQueueWatcher.tsx", import.meta.url),
   "utf8"
 );
-assert.match(sendQueue, /if \(msg\.mediaType\) return/);
+assert.match(sendQueue, /if \(msg\.mediaType && !isQueuedWelcomeImage\(msg\) && !isQueuedAiReplyImage\(msg\)\) return/);
 
 const baileysCore = readFileSync(
   new URL("../src/lib/baileysCore.ts", import.meta.url),
@@ -224,6 +224,15 @@ assert.equal(groupMessage?.isGroup, true);
 assert.equal(groupMessage?.senderName, "Alice");
 assert.equal(groupMessage?.senderPhoneE164, "+12025550123");
 assert.equal(contacts.get("120363012345678@g.us")?.lastMessage, "Alice: 大家好");
+
+const deliveredVoice = ingest.ingestMessage({
+  key: { id: "history-voice", remoteJid: "123456789012345@lid", fromMe: true },
+  messageTimestamp: 1_700_000_000,
+  message: { audioMessage: { seconds: 10, ptt: true } },
+  userReceipt: [{ userJid: "12025550123@s.whatsapp.net", receiptTimestamp: 1_700_000_010 }],
+});
+assert.equal(deliveredVoice?.waReceiptStatus, "delivered");
+assert.equal(deliveredVoice?.waKey.remoteJidAlt, "12025550123@s.whatsapp.net");
 
 const quotedGroupMessage = ingest.ingestMessage({
   key: {

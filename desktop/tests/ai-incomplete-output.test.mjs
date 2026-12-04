@@ -28,6 +28,14 @@ test('all suggestion providers leave room for complete multilingual JSON without
       assert.equal(result.fallback, false); assert.equal(calls, 1);
       const limit = body.max_completion_tokens ?? body.max_tokens ?? body.generationConfig?.maxOutputTokens ?? body.options?.num_predict;
       assert.equal(limit, opts.auto || opts.count === 1 ? 512 : 1536);
+      if (provider === 'gemini' || provider === 'ollama') {
+        const schema = provider === 'gemini' ? body.generationConfig.responseJsonSchema : body.format;
+        assert.equal(schema?.type, 'array', `${provider} requests a top-level array`);
+        assert.equal(schema.minItems, 1);
+        assert.equal(schema.maxItems, opts.auto || opts.count === 1 ? 1 : 3);
+        assert.deepEqual(schema.items.required, ['text', 'tone']);
+        assert.deepEqual(result.suggestions.map(item => item.text), ['Bonjour !']);
+      }
       const system = body.systemInstruction?.parts[0].text ?? body.messages[0].content;
       assert.ok(system.includes(settings.aiSystemPrompt));
       t.mock.restoreAll();

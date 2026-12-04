@@ -89,3 +89,27 @@ test("deep folder siblings can be reordered without moving their descendants or 
   actions.reorderChatFolder("a","leaf");
   assert.deepEqual(settings,before);
 });
+
+test("placing beside can lift a subtree to the root or move it between parents without crossing account scope", () => {
+  const scope={type:"account",accountId:"mine"};
+  const row=(id,sort,parentId,extra={})=>({id,name:id,sort,parentId,scope,chatIds:[],...extra});
+  let settings={chatFolders:[
+    row("root",0), row("other",1), row("branch",3,"root"), row("leaf",2,"branch",{chatIds:["kept"]}),
+    row("child",1,"other"), row("foreign",2,undefined,{scope:{type:"account",accountId:"other"}}),
+  ],chatFolderClones:[{id:"copy",folderId:"leaf",sourceChatId:"copy-chat"}]};
+  const actions=createChatFolderActions({getSettings:()=>settings,updateSettings:patch=>{settings={...settings,...patch};},pushToast(){}});
+  const find=id=>settings.chatFolders.find(folder=>folder.id===id);
+  actions.reorderChatFolder("branch","other",true);
+  assert.equal(find("branch").parentId,undefined);
+  assert.deepEqual(settings.chatFolders.filter(f=>!f.parentId&&f.scope===scope).sort((a,b)=>a.sort-b.sort).map(f=>f.id),["root","other","branch"]);
+  actions.reorderChatFolder("branch","child");
+  assert.equal(find("branch").parentId,"other");
+  assert.deepEqual(settings.chatFolders.filter(f=>f.parentId==="other").sort((a,b)=>b.sort-a.sort).map(f=>f.id),["branch","child"]);
+  assert.equal(find("leaf").parentId,"branch");
+  assert.deepEqual(find("leaf").chatIds,["kept"]);
+  assert.deepEqual(settings.chatFolderClones,[{id:"copy",folderId:"leaf",sourceChatId:"copy-chat"}]);
+  const before=structuredClone(settings);
+  actions.reorderChatFolder("branch","leaf");
+  actions.reorderChatFolder("branch","foreign");
+  assert.deepEqual(settings,before);
+});

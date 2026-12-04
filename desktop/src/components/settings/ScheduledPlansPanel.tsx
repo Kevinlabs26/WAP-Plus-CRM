@@ -4,11 +4,12 @@ import { Button, Input } from "@/components/ui/primitives";
 import { Avatar } from "@/components/ui/Avatar";
 import { useAppStore } from "@/store/appStore";
 import { useI18n, type TranslationKey } from "@/i18n";
-import { prioritizeBatchTask, updateScheduledPlan } from "@/lib/scheduledPlanActions";
-import { batchTaskOrder, nextBatchTask, planSteps, scheduledPlanOrder, scheduledPlanMatchesFilter, type ScheduledPlan, type ScheduledPlanFilter } from "@/lib/scheduledPlans";
+import { cancelScheduledPlan, prioritizeBatchTask, updateScheduledPlan } from "@/lib/scheduledPlanActions";
+import { batchTaskOrder, nextBatchTask, planSteps, reconcileScheduledPlanReceipt, scheduledPlanOrder, scheduledPlanMatchesFilter, type ScheduledPlan, type ScheduledPlanFilter } from "@/lib/scheduledPlans";
 import { estimatePlanMinutes, planItemReceipt } from "@/lib/scheduledPlanProgress";
 import { sendRuntimeFromSettings } from "@/channels";
 import { flushPersist } from "@/store/appStore";
+import { canBatchSendWithAccount } from "@/lib/accountConnection";
 
 export function ScheduledPlansPanel({ filter, onFilterChange: setFilter }: { filter: ScheduledPlanFilter; onFilterChange: (filter: ScheduledPlanFilter) => void }) {
   const { t, locale } = useI18n();
@@ -31,7 +32,8 @@ export function ScheduledPlansPanel({ filter, onFilterChange: setFilter }: { fil
   const visible = plans.filter(plan => scheduledPlanMatchesFilter(plan, filter)).sort(scheduledPlanOrder);
   const waitUntil = Math.max(0, ...plans.map(plan => Date.parse(plan.cooldownUntil || "") || 0));
   const queue = [...plans.filter(p=>["pending","running","paused"].includes(p.status)),...campaigns.filter(c=>["draft","running","paused"].includes(c.status))].sort(batchTaskOrder);
-  const nextId = nextBatchTask(plans,campaigns,now);
+  const batchState = useAppStore.getState();
+  const nextId = nextBatchTask(plans,campaigns,now,id => canBatchSendWithAccount(batchState,id));
 
   return <div className="space-y-4">
     {!!queue.length&&<section className="space-y-2 rounded-lg border border-zinc-700 p-3">
@@ -59,7 +61,7 @@ export function ScheduledPlansPanel({ filter, onFilterChange: setFilter }: { fil
       const page = Math.min(itemPage, Math.max(0, Math.ceil(plan.items.length / 50) - 1));
       return <article key={plan.id} className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/35 p-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0"><h4 className="font-medium text-zinc-100">{plan.title}</h4><p className="mt-1 text-xs text-zinc-500">{new Date(plan.dueAt).toLocaleString(locale, { timeZone: plan.timeZone || undefined })} · {plan.timeZone} · {t(plan.steps?.length?"planQueue.defaultPace":"planQueue.pace", { seconds: plan.gapSec })}</p></div>
+            <div className="min-w-0"><h4 className="font-medium text-zinc-100">{plan.title}</h4><p className="mt-1 text-xs text-zinc-500">{new Date(plan.dueAt).toLocaleString(locale, { timeZone: plan.timeZone || undefined })} · {plan.timeZone} · {plan.gapMaxSec && plan.gapMaxSec > plan.gapSec ? t("planQueue.paceRange", { range: plan.gapSec + "–" + plan.gapMaxSec }) : t(plan.steps?.length?"planQueue.defaultPace":"planQueue.pace", { seconds: plan.gapSec })}</p></div>
           <div className="flex shrink-0 items-center gap-1">
             <span className="rounded bg-zinc-800 px-2 py-1 text-xs text-brand">{t(`planQueue.status.${plan.status}` as TranslationKey)}</span>
             {!!plan.items.length&&<Button size="xs" variant="ghost" className="!min-h-7 !px-2" aria-label={t("planQueue.details")} title={t("planQueue.details")} aria-expanded={expanded===plan.id} aria-controls={`scheduled-recipients-${plan.id}`} onClick={() => { setExpanded(expanded === plan.id ? null : plan.id); setItemPage(0); }}><Users className="h-3.5 w-3.5" /><span className="text-2xs tabular-nums">{plan.items.length}</span></Button>}
@@ -116,7 +118,9 @@ export function ScheduledPlansPanel({ filter, onFilterChange: setFilter }: { fil
             <div className="flex min-w-0 flex-1 items-start gap-2"><Avatar name={item.contactName||item.recipient} seed={item.contactId||item.recipient} src={contactsById.get(item.contactId)?.avatarFullUrl||contactsById.get(item.contactId)?.avatarUrl} size="sm" /><div className="min-w-0 flex-1"><p className="truncate text-xs text-zinc-300">{page * 50 + index + 1}. {item.contactName || item.recipient}</p><p className="truncate text-xs text-zinc-500">{item.recipient} · {item.accountId}</p><p className="text-xs text-zinc-500">{t(`planQueue.item.${item.status}` as TranslationKey)} {reason(item.error)}</p></div></div>
             <span className="text-xs text-zinc-500">{t("planQueue.stepProgress",{current:item.status==="sent"?planSteps(plan).length:Math.min(item.stepIndex||0,planSteps(plan).length),total:planSteps(plan).length})} {item.status==="sent"?t(`planQueue.receipt.${planItemReceipt(item,messagesById)}`):""}</span>
             {item.status === "pending" && !["done", "cancelled"].includes(plan.status) && <Button size="sm" disabled={busy} onClick={() => void run(() => updateScheduledPlan(plan.id, p => ({ ...p, items: p.items.map(i => i.id === item.id && i.status === "pending" ? { ...i, status: "cancelled" } : i) })))}>{t("planQueue.removeTarget")}</Button>}
-            {["failed", "unknown"].includes(item.status) && !item.retired && ["paused", "done"].includes(plan.status) && <Button size="sm" disabled={busy} onClick={() => void retry(plan, item.id)}>{t("planQueue.reviewRetry")}</Button>}
+            {["failed", "unknown"].includes(item.status) && !item.retired && ["paused", "done"].includes(plan.status) &&
+              !item.messageIds?.some(id => messagesById.get(id)?.waSendRejected) &&
+              <Button size="sm" disabled={busy} onClick={() => void retry(plan, item.id)}>{t("planQueue.reviewRetry")}</Button>}
           </div>)}
           <div className="flex justify-between text-xs text-zinc-500"><Button size="sm" disabled={!page} onClick={() => setItemPage(page - 1)}>‹</Button><span>{page + 1}/{Math.max(1, Math.ceil(plan.items.length / 50))}</span><Button size="sm" disabled={(page + 1) * 50 >= plan.items.length} onClick={() => setItemPage(page + 1)}>›</Button></div>
         </div>}
@@ -139,17 +143,18 @@ export function ScheduledPlansPanel({ filter, onFilterChange: setFilter }: { fil
   }
   async function cancel(plan: ScheduledPlan) {
     if (!await askConfirmation(t("planQueue.cancelHint"))) return;
-    await run(() => updateScheduledPlan(plan.id, p => ["done", "cancelled"].includes(p.status) ? p : { ...p, status: "cancelled", items: p.items.map(item => item.status === "pending" ? { ...item, status: "cancelled" } : item) }));
+    await run(() => cancelScheduledPlan(plan.id));
   }
   async function retry(plan: ScheduledPlan, itemId: string) {
     if (!await askConfirmation(t("planQueue.retryHint"))) return;
     await run(async () => {
       await updateScheduledPlan(plan.id, p => !["paused", "done"].includes(p.status) ? p : { ...p, status: "paused", items: p.items.map(item => {
         if(item.id!==itemId||item.retired||!["unknown","failed"].includes(item.status))return item;
-        const message=useAppStore.getState().messages?.find(m=>m.id===item.messageId&&m.accountId===item.accountId);
-        if(message&&["sent","server","delivered","read","played"].includes(message.deliveryStatus||"")) {
-          const stepIndex=(item.stepIndex||0)+1;return {...item,stepIndex,status:stepIndex>=planSteps(p).length?"sent":"pending",messageId:undefined,messageIds:[...new Set([...(item.messageIds||[]),message.id])],error:undefined};
-        }
+        const messages = useAppStore.getState().messages;
+        if (item.messageIds?.some(id => messages.some(message => message.id === id && message.waSendRejected))) return item;
+        const message=messages.find(m=>m.id===item.messageId);
+        const confirmed = reconcileScheduledPlanReceipt(p, item, message);
+        if (confirmed !== item) return confirmed;
         return {...item,status:"pending",messageId:undefined,error:undefined};
       }) });
       setFilter("active");

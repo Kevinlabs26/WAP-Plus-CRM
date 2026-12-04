@@ -3,10 +3,16 @@ import { checkRateLimit, rateLimitSnapshot } from "../channels/rateLimit";
 import { planSteps, scheduledPlanOrder, type ScheduledPlan, type ScheduledPlanItem } from "./scheduledPlans";
 import type { Message } from "../types/crm";
 import type { BroadcastCampaign } from "../types/broadcast";
+import { receiptRecipient } from "../store/bridgeIngestHelpers";
 
-export function planItemReceipt(item: Pick<ScheduledPlanItem,"status"|"messageIds"|"messageId">, messages: Map<string, Message>) {
+export function planItemReceipt(item: Pick<ScheduledPlanItem,"status"|"messageIds"|"messageId"|"accountId"|"recipient">, messages: Map<string, Message>) {
   const ids = item.messageIds?.length ? item.messageIds : item.messageId ? [item.messageId] : [];
-  const statuses = ids.map(id=>messages.get(id)?.deliveryStatus);
+  const statuses = ids.map(id => {
+    const message = messages.get(id);
+    if (message?.direction !== "out" || (message.accountId || message.deviceId) !== item.accountId) return;
+    if (receiptRecipient(message.phoneE164 || message.groupJid || message.waKey?.remoteJid) !== receiptRecipient(item.recipient)) return;
+    return message.waReceiptStatus;
+  });
   if (item.status !== "sent" || !statuses.length) return "submitted";
   if (statuses.every(s=>s === "read" || s === "played")) return "read";
   if (statuses.every(s=>s === "delivered" || s === "read" || s === "played")) return "delivered";

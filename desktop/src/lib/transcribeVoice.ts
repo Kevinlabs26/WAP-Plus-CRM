@@ -9,6 +9,7 @@ import { normalizeVoiceInputLanguage } from "@/lib/voiceInputLanguage";
 import { mediaUrlToBlob } from "@/lib/mediaBlob";
 import { geminiTranscribeAudio } from "./gemini.ts";
 import { resolveTranscriptionConfig } from "./transcriptionConfig";
+import { aiRedirectMode } from "./retiredAiServices.ts";
 import { abortable } from "./abortable";
 
 export interface TranscriptResult {
@@ -58,6 +59,7 @@ async function postTranscription(opts: {
   try {
     res = await fetch(`${baseUrl}/audio/transcriptions`, {
       method: "POST",
+      redirect: aiRedirectMode(baseUrl),
       headers: { Authorization: `Bearer ${apiKey}` },
       body: form,
       signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000),

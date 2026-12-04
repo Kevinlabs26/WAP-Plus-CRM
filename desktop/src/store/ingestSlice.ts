@@ -1,10 +1,14 @@
 import { deferDuringRestore } from "./restoreGuard";
 import { remapPlaybookBindings } from "@/lib/aiPlaybooks";
+import { remapPromptPlanBindings } from "@/lib/promptPlans";
+import { buildGroupWelcomeQueue, groupWelcomePendingWrites } from "@/lib/groupWelcome";
 import type { AppState, SliceContext } from "./types";
 import {
   applyMessagesAck,
+  parseMessageAck,
   ingestObject,
   ingestString,
+  withChatPreviewReceipt,
 } from "./bridgeIngestHelpers";
 import { applyPresenceUpdate } from "./presenceIngest";
 import { applyDeviceHello, applyDeviceStatus } from "./deviceIngest";
@@ -40,17 +44,21 @@ import {
 import {
   clearStoredRemoteMessages,
   updateStoredMessageAcks,
+  updateStoredMessageEdits,
   deleteStoredMessagesByKeys,
   registerChatMessageReplacements,
+  type StoredMessageAck,
 } from "@/lib/storage";
 import { noteMainThreadWork, syncLog } from "@/lib/syncDebug";
 import { isComposerTypingBusy } from "@/lib/composerActivity";
 import type { BridgeEvent } from "@/lib/bridge";
+import type { MessageAckItem, MessageEditItem } from "@shared/protocol";
+import { androidVoiceAttachment } from "./androidVoiceAttachment";
 import { persist, scheduleStatsRecompute } from "./persist";
 import { notifyInboundMessages, type InboundNotifyItem } from "@/lib/inboundMessageNotify";
 import { emitLiveInboundMessages } from "@/lib/aiAutoReply";
 import { needsFullMessageReconcile } from "./messageReconcilePolicy";
-import { isConversationMessage } from "@/lib/chatActivity";
+import { isConversationMessage, withOutgoingChatHistory } from "@/lib/chatActivity";
 
 /**
  * 单次同步 set() 的 item 预算：超出则切块、块间让出主线程，避免一次 ingest
@@ -145,8 +153,10 @@ export function createIngestSlice({
       if (deferDuringRestore(() => { get().ingestBridgeEvents(events).then(resolve, reject); })) return;
       const ingestStarted = performance.now();
       const mediaCacheEntries: { messageId: string; url: string }[] = [];
+      const voiceCacheEntries: { messageId: string; url: string }[] = [];
       for (const event of events) {
         const payload = ingestObject(event.payload) ?? {};
+        if (payload.source === "android-media-share") continue;
         const ownerAccountId =
           ingestString(
             (event as { accountId?: string }).accountId ??
@@ -210,7 +220,8 @@ export function createIngestSlice({
         string,
         { remoteJid: string; accountId: string; before?: string }
       >();
-      const ackItemsByAccount = new Map<string, { id: string; ack: string }[]>();
+      const ackItemsByAccount = new Map<string, MessageAckItem[]>();
+      const editsByAccount = new Map<string, MessageEditItem[]>();
       const deletedRemoteMessageKeys = new Map<string, Set<string>>();
       // 本批新增入站消息（用于桌面通知，set 之外触发）
       let inboundNotifies: InboundNotifyItem[] | null = null;
@@ -438,28 +449,60 @@ export function createIngestSlice({
             }
             continue;
           }
-          // 出站回执：送达 / 已读
-          if (event.type === "messages.ack") {
-            const activeChats = new Set<string>();
-            messages = applyMessagesAck(messages, items, undefined, deviceId, message => {
-              if (isConversationMessage(message)) activeChats.add(message.chatId);
-            });
-            if (activeChats.size) {
-              chats = chats.map(chat => activeChats.has(chat.id) && !chat.hasMessageHistory
-                ? { ...chat, hasMessageHistory: true } : chat);
-            }
-            const acks = ackItemsByAccount.get(deviceId) || [];
+          if (event.type === "messages.edit") {
+            const edits = editsByAccount.get(deviceId) || [];
             for (const raw of items) {
               const item = ingestObject(raw);
-              if (!item || typeof item.id !== "string") continue;
-              const ack = typeof item.ack === "string" ? item.ack :
-                typeof item.status === "number" ? ["sent", "sent", "server", "delivered", "read", "played"][Math.min(5, Math.max(0, Math.floor(item.status)))] : "";
-              if (ack) acks.push({ id: item.id, ack });
+              const id = ingestString(item?.id, 300);
+              const remoteJid = ingestString(item?.remoteJid, 300);
+              const body = typeof item?.body === "string" ? item.body.slice(0, 20_000) : "";
+              if (!id || !remoteJid || !body.trim() || typeof item?.fromMe !== "boolean" || typeof item.editedAt !== "number" || !Number.isFinite(item.editedAt) || item.editedAt < 0) continue;
+              const { fromMe, editedAt } = item;
+              edits.push({ id, remoteJid, body, fromMe, editedAt });
+              const index = messages.findIndex(message => (message.accountId || message.deviceId) === deviceId &&
+                (message.id === id || message.waMessageId === id || message.waKey?.id === id) &&
+                (!message.waKey?.remoteJid || message.waKey.remoteJid === remoteJid) && (message.direction === "out") === fromMe);
+              if (index < 0) continue;
+              const previous = messages[index];
+              if ((previous.remoteEditedAt ?? 0) > editedAt) continue;
+              messages[index] = { ...previous, body, edited: true, remoteEditedAt: editedAt,
+                ...(body !== previous.body ? { translation: undefined, translationLang: undefined } : {}) };
+              chats = chats.map(chat => chat.id === previous.chatId && chat.updatedAt === previous.sentAt && chat.lastMessage === previous.body
+                ? { ...chat, lastMessage: body } : chat);
             }
-            ackItemsByAccount.set(deviceId, acks);
+            editsByAccount.set(deviceId, edits);
+            continue;
+          }
+          // 出站回执：送达 / 已读
+          if (event.type === "messages.ack") {
+            const outgoingByChat = new Map<string, Message[]>();
+            const acks = items.map(parseMessageAck).filter(ack => ack !== undefined);
+            messages = applyMessagesAck(messages, acks, deviceId, message => {
+              if (message.deliveryStatus === "failed" || !isConversationMessage(message)) return;
+              const outgoing = outgoingByChat.get(message.chatId);
+              if (outgoing) outgoing.push(message);
+              else outgoingByChat.set(message.chatId, [message]);
+            });
+            if (outgoingByChat.size) {
+              chats = chats.map(chat => outgoingByChat.get(chat.id)?.reduce(withOutgoingChatHistory, chat) ?? chat);
+            }
+            if (acks.length) ackItemsByAccount.set(deviceId, [...ackItemsByAccount.get(deviceId) || [], ...acks]);
             continue;
           }
 
+          if (event.type === "messages.sync" && payload.source === "android-media-share") {
+            for (const raw of items) {
+              const item = object(raw);
+              if (!item || !event.deviceId || !item.targetMessageId) continue;
+              const index = messages.findIndex((message) => message.id === item.targetMessageId);
+              if (index < 0) continue;
+              const patch = androidVoiceAttachment(messages[index], item, event.deviceId);
+              if (!patch) continue;
+              messages[index] = { ...messages[index], ...patch };
+              voiceCacheEntries.push({ messageId: messages[index].id, url: patch.mediaUrl });
+            }
+            continue;
+          }
           if (event.type === "messages.sync") {
             contactBag.contacts = contacts;
             contactBag.chats = chats;
@@ -624,6 +667,8 @@ export function createIngestSlice({
           }
           const aiPlaybookBindings = remapPlaybookBindings(state.settings.aiPlaybookBindings || {}, chatReplacements);
           if (aiPlaybookBindings !== state.settings.aiPlaybookBindings) settingsPatch = {...settingsPatch, aiPlaybookBindings};
+          const aiPromptPlanByChat = remapPromptPlanBindings(state.settings.aiPromptPlanByChat || {}, chatReplacements);
+          if (aiPromptPlanByChat !== state.settings.aiPromptPlanByChat) settingsPatch = { ...settingsPatch, aiPromptPlanByChat };
         }
         if (blocklist) {
           const byAcc = setAccountBlocklist(
@@ -756,6 +801,8 @@ export function createIngestSlice({
       // 全部块跑完后统一收尾（通知 / 统计 / 落盘），只跑一次
       const finish = async () => {
         const writes: Promise<void>[] = [];
+        const batchReceipts: StoredMessageAck[] = [];
+        if (voiceCacheEntries.length) writes.push(cacheMediaUrls(voiceCacheEntries));
         for (const target of clearedRemoteTargets.values()) {
           writes.push(clearStoredRemoteMessages(target.remoteJid, target.accountId, target.before));
         }
@@ -763,10 +810,68 @@ export function createIngestSlice({
           writes.push(deleteStoredMessagesByKeys([...keys], accountId));
         }
         for (const [accountId, items] of ackItemsByAccount) {
-          writes.push(updateStoredMessageAcks(items, accountId));
+          writes.push(updateStoredMessageAcks(items, accountId).then(updated => {
+            if (updated?.length) batchReceipts.push(...updated);
+          }));
+        }
+        for (const [accountId, items] of editsByAccount) {
+          writes.push(updateStoredMessageEdits(items, accountId));
         }
         try { if (writes.length) await Promise.all(writes); }
         catch (error) { get().pushToast(error instanceof Error ? error.message : "同步落盘失败", "error"); throw error; }
+        if (batchReceipts.length) set(state => {
+          const known = new Set(state.messages.map(message => message.id));
+          const tracked = new Set([
+            ...(state.broadcastCampaigns || []).flatMap(campaign => campaign.items.map(item => item.messageId)),
+            ...(state.settings.scheduledPlans || []).flatMap(plan => plan.items.flatMap(item => [item.messageId, ...(item.messageIds || [])])),
+          ]);
+          const additions = [];
+          const receiptsByChat = new Map<string, Message[]>();
+          for (const message of batchReceipts) {
+            if (message.sidebarTail === true) {
+              const receipts = receiptsByChat.get(message.chatId);
+              if (receipts) receipts.push(message);
+              else receiptsByChat.set(message.chatId, [message]);
+            }
+            if ((message.systemKind !== "scheduled_plan" && message.systemKind !== "broadcast_campaign") ||
+                !tracked.has(message.id) || known.has(message.id)) continue;
+            known.add(message.id);
+            additions.push(message);
+          }
+          let chatsChanged = false;
+          const chats = receiptsByChat.size ? state.chats.map(chat => {
+            const next = receiptsByChat.get(chat.id)?.reduce(withChatPreviewReceipt, chat) ?? chat;
+            if (next !== chat) chatsChanged = true;
+            return next;
+          }) : state.chats;
+          return additions.length || chatsChanged ? {
+            ...(additions.length ? { messages: [...state.messages, ...additions] } : {}),
+            ...(chatsChanged ? { chats } : {}),
+          } : state;
+        });
+        const welcome = buildGroupWelcomeQueue(get(), events);
+        if (welcome?.capacitySkipped) get().pushToast(`入群欢迎队列已满，${welcome.capacitySkipped} 次入群未安排发送`, "error");
+        if (welcome?.added.length) {
+          const ids = new Set(welcome.added.map(task => task.id));
+          ids.forEach(id => groupWelcomePendingWrites.add(id));
+          set(state => ({
+            scheduledMessages: welcome.tasks,
+            settings: { ...state.settings, scheduledMessages: welcome.tasks, groupWelcomeSeen: welcome.seen },
+          }));
+          try {
+            await persist(get, true);
+          } catch (error) {
+            set(state => {
+              const scheduledMessages = state.settings.scheduledMessages.filter(task => !ids.has(task.id));
+              const groupWelcomeSeen = { ...state.settings.groupWelcomeSeen };
+              ids.forEach(id => delete groupWelcomeSeen[id]);
+              return { scheduledMessages, settings: { ...state.settings, scheduledMessages, groupWelcomeSeen } };
+            });
+            throw error;
+          } finally {
+            ids.forEach(id => groupWelcomePendingWrites.delete(id));
+          }
+        }
         if (!ingestChanged) { resolve(); return; }
         // 桌面通知（入站新消息）：复用已入库的 chats 构建静音表
         const notifyItems: InboundNotifyItem[] = inboundNotifies
@@ -809,6 +914,7 @@ export function createIngestSlice({
           event.type === "messages.sync" ||
           event.type === "messages.delete" ||
           event.type === "messages.ack" ||
+          event.type === "messages.edit" ||
           event.type === "chats.delete"
         );
         if (mergedChatHistory) await persist(get, true);
