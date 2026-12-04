@@ -1,4 +1,6 @@
 import { scheduledPlaybook, type PlaybookPlan, type PlaybookSchedule } from './playbookPlans.ts';
+import { buildPersonKey } from './utils.ts';
+import type { ChatPreview, Contact } from '../types/crm';
 export type AiPlaybook = { id: string; name: string; sourceName: string; content: string; summary: string; imageAssetIds?: string[]; musePath?: string; museRevision?: string; museMissing?: boolean; museShareRevision?: string; museAccountCopies?: Record<string, {path:string;revision:string;parts?:number}> };
 export type MusePlaybookMaterial = {id:string;name:string;content:string;revision:string};
 export const MUSE_ACCOUNT_PLAYBOOK_FOLDER = 'WAP Plus CRM - Playbook';
@@ -11,7 +13,7 @@ export type PlaybookSettings = {
   aiPlaybooks?: AiPlaybook[];
   aiPlaybookPlans?: PlaybookPlan[];
   aiPlaybookBindings?: Record<string, string>;
-  chatFolders?: { id: string; parentId?: string; chatIds: string[]; scope?: { type: string; accountId?: string }; aiPlaybookId?: string; aiPlaybookSchedule?: PlaybookSchedule; systemType?: string }[];
+  chatFolders?: { id: string; name?: string; sort?: number; parentId?: string; chatIds: string[]; scope?: { type: string; accountId?: string }; aiPlaybookId?: string; aiPlaybookSchedule?: PlaybookSchedule; systemType?: string }[];
   leadInbox?: { collectedChatIds?: string[]; dismissedChatIds?: string[] };
   liveBaileysAccountId?: string;
   activeAccountId?: string;
@@ -21,6 +23,52 @@ export const MAX_PLAYBOOK_TOTAL_CHARS = 1_000_000;
 export const MAX_PLAYBOOK_SUMMARY_CHARS = 6000;
 export const MAX_PLAYBOOKS = 1000;
 const CONFLICT = 'playbook-binding-conflict';
+
+type PlaybookFolder = NonNullable<PlaybookSettings['chatFolders']>[number];
+type PlaybookConversations = { chats: readonly ChatPreview[]; contacts: readonly Contact[] };
+let playbookConversations: (() => PlaybookConversations) | undefined;
+let sharedFolderIndex: (PlaybookConversations & {
+  folders: readonly PlaybookFolder[];
+  identityByChat: Map<string, string>;
+  folderByIdentity: Map<string, PlaybookFolder>;
+}) | undefined;
+
+export function setPlaybookConversationsProvider(provider?: () => PlaybookConversations) {
+  playbookConversations = provider;
+  sharedFolderIndex = undefined;
+}
+
+function sharedPlaybookFolder(folders: readonly PlaybookFolder[], chatId: string): PlaybookFolder | undefined {
+  const state = playbookConversations?.();
+  if (!state) return;
+  if (sharedFolderIndex?.folders !== folders || sharedFolderIndex.chats !== state.chats || sharedFolderIndex.contacts !== state.contacts) {
+    const identityByChat = new Map<string, string>();
+    const folderByIdentity = new Map<string, PlaybookFolder>();
+    const shared = folders.filter(folder => folder.scope?.type === 'all').sort((a, b) =>
+      Number(b.systemType === 'leadInbox') - Number(a.systemType === 'leadInbox') ||
+      (a.sort || 0) - (b.sort || 0) || (a.name || '').localeCompare(b.name || '', 'zh')
+    );
+    if (shared.length) {
+      const byId = new Map(state.contacts.map(contact => [contact.id, contact]));
+      for (const chat of state.chats) {
+        const contact = byId.get(chat.contactId);
+        if (!contact || contact.isGroup || chat.isGroup) continue;
+        const identity = buildPersonKey(contact);
+        if (identity?.startsWith('tel:') || identity?.startsWith('lid:')) identityByChat.set(chat.id, identity);
+      }
+      // The merged sidebar uses the first shared folder for each person.
+      for (const folder of shared) {
+        for (const id of folder.chatIds) {
+          const identity = identityByChat.get(id);
+          if (identity && !folderByIdentity.has(identity)) folderByIdentity.set(identity, folder);
+        }
+      }
+    }
+    sharedFolderIndex = { chats: state.chats, contacts: state.contacts, folders, identityByChat, folderByIdentity };
+  }
+  const identity = sharedFolderIndex.identityByChat.get(chatId);
+  return identity ? sharedFolderIndex.folderByIdentity.get(identity) : undefined;
+}
 
 export function normalizePlaybooks(value: unknown): AiPlaybook[] {
   const seen = new Set<string>(); let total = 0;
@@ -99,7 +147,8 @@ export function resolvePlaybook(settings: PlaybookSettings, accountId?: string, 
     const leadRoot = folders.find(folder => folder.systemType === 'leadInbox');
     const leadFallback = leadRoot && settings.leadInbox?.collectedChatIds?.includes(chatId) && !settings.leadInbox.dismissedChatIds?.includes(chatId) && !folders.some(folder => folder.chatIds.includes(chatId));
     for (const targetScope of accountId ? [accountId, 'all'] : ['all']) {
-      let folder = folders.find(item => item.chatIds.includes(chatId) && scope(item) === targetScope) || (targetScope === 'all' && leadFallback ? leadRoot : undefined);
+      let folder = folders.find(item => item.chatIds.includes(chatId) && scope(item) === targetScope);
+      if (!folder && targetScope === 'all') folder = sharedPlaybookFolder(folders, chatId) || (leadFallback ? leadRoot : undefined);
       const visited = new Set<string>();
       while (folder && scope(folder) === targetScope && !visited.has(folder.id)) {
         visited.add(folder.id);

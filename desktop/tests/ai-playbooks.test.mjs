@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import {fileURLToPath} from 'node:url';
-import {importPlaybooks, normalizePlaybooks, normalizePlaybookBindings, playbookBindingKey, remapPlaybookBindings, resolvePlaybook} from '../src/lib/aiPlaybooks.ts';
+import {importPlaybooks, normalizePlaybooks, normalizePlaybookBindings, playbookBindingKey, remapPlaybookBindings, resolvePlaybook, setPlaybookConversationsProvider} from '../src/lib/aiPlaybooks.ts';
 import {resolveAiReplyProfile} from '../src/lib/aiPromptScope.ts';
 import {generateSuggestions, getSuggestionContextKey} from '../src/lib/aiSuggest.ts';
 
@@ -45,6 +45,41 @@ test('customer overrides, parent folders, account isolation, and explicit off re
   assert.equal(resolvePlaybook(s,'a','chat').id,'off');
   s.chatFolders[0].aiPlaybookId = undefined; s.chatFolders[0].parentId = 'child';
   assert.equal(resolvePlaybook(s,'a','chat').source, 'none');
+});
+
+test('a contact shown in a shared folder uses the folder Playbook from every matching account chat', t => {
+  const chats = [
+    { id: 'imported', accountId: 'b', contactId: 'import' },
+    { id: 'actual', accountId: 'c', contactId: 'real' },
+    { id: 'fourth', accountId: 'd', contactId: 'fourth-contact' },
+    { id: 'other', accountId: 'c', contactId: 'other-contact' },
+  ];
+  const contacts = [
+    { id: 'import', phone: '+12025550100' },
+    { id: 'real', channelAddress: '12025550100@s.whatsapp.net' },
+    { id: 'fourth-contact', phone: '+1 202 555 0100' },
+    { id: 'other-contact', channelAddress: '12025550100@lid' },
+  ];
+  setPlaybookConversationsProvider(() => ({ chats, contacts }));
+  t.after(() => setPlaybookConversationsProvider());
+  const s = config();
+  const folder = { id: 'shared', name: 'Shared', scope: { type: 'all' }, chatIds: ['imported'], aiPlaybookId: 'stage-a' };
+  s.chatFolders = [folder];
+  assert.equal(resolvePlaybook(s, 'b', 'imported').id, 'stage-a');
+  assert.equal(resolvePlaybook(s, 'c', 'actual').id, 'stage-a');
+  assert.equal(resolvePlaybook(s, 'd', 'fourth').id, 'stage-a');
+  assert.equal(resolvePlaybook(s, 'c', 'other').id, undefined);
+  assert.match(resolveAiReplyProfile(s, 'c', 'actual').prompt, /FULL SOURCE stage-a/);
+
+  s.aiPlaybookBindings[playbookBindingKey('c', 'actual')] = 'off';
+  s.chatFolders = [{ ...folder, aiPlaybookId: 'stage-b' }];
+  assert.equal(resolvePlaybook(s, 'c', 'actual').id, 'off');
+  assert.equal(resolvePlaybook(s, 'd', 'fourth').id, 'stage-b');
+  delete s.aiPlaybookBindings[playbookBindingKey('c', 'actual')];
+  assert.equal(resolvePlaybook(s, 'c', 'actual').id, 'stage-b');
+
+  s.chatFolders = [{ ...folder, scope: { type: 'account', accountId: 'b' } }];
+  assert.equal(resolvePlaybook(s, 'c', 'actual').id, undefined);
 });
 
 test('chat merges retain account-scoped bindings and conflicting stages require a fresh choice', () => {

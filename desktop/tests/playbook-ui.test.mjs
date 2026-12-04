@@ -13,8 +13,8 @@ const mocks = {
   '@/lib/museWeb':'export const museWebAccounts=async()=>({accounts:[],selectedId:"",primaryId:""});export const openMuseWeb=async()=>{};',
 };
 const src=fileURLToPath(new URL('../src',import.meta.url));
-const bundle=await build({stdin:{contents:`export {PlaybookLibrary} from './components/settings/PlaybookLibrary';export {PlaybookPlans} from './components/settings/PlaybookPlans';export {PlaybookSelect,PlaybookBinding} from './components/crm/PlaybookBinding';export {ChatPromptPlan} from './components/crm/ChatPromptPlan';export {PromptPlanFields,PromptPlanBindingFields} from './components/settings/PromptPlanFields';export {PromptPlanLibrary} from './components/settings/PromptPlanLibrary';export {SettingsPromptPlansPanel} from './components/settings/SettingsPromptPlansPanel';`,resolveDir:src},bundle:true,write:false,format:'esm',platform:'node',jsx:'automatic',alias:{'@':src},plugins:[{name:'playbook-ui',setup(b){b.onResolve({filter:/.*/},a=>mocks[a.path]?{path:a.path,namespace:'mock'}:undefined);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path]}));}}]});
-const {PlaybookLibrary,PlaybookSelect,PlaybookBinding,PlaybookPlans,ChatPromptPlan,PromptPlanFields,PromptPlanBindingFields,PromptPlanLibrary,SettingsPromptPlansPanel}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const bundle=await build({stdin:{contents:`export {PlaybookLibrary} from './components/settings/PlaybookLibrary';export {PlaybookPlans} from './components/settings/PlaybookPlans';export {PlaybookSelect,PlaybookBinding} from './components/crm/PlaybookBinding';export {ChatPromptPlan} from './components/crm/ChatPromptPlan';export {PromptPlanFields,PromptPlanBindingFields} from './components/settings/PromptPlanFields';export {PromptPlanLibrary} from './components/settings/PromptPlanLibrary';export {SettingsPromptPlansPanel} from './components/settings/SettingsPromptPlansPanel';export {setPlaybookConversationsProvider} from './lib/aiPlaybooks';`,resolveDir:src},bundle:true,write:false,format:'esm',platform:'node',jsx:'automatic',alias:{'@':src},plugins:[{name:'playbook-ui',setup(b){b.onResolve({filter:/.*/},a=>mocks[a.path]?{path:a.path,namespace:'mock'}:undefined);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path]}));}}]});
+const {PlaybookLibrary,PlaybookSelect,PlaybookBinding,PlaybookPlans,ChatPromptPlan,PromptPlanFields,PromptPlanBindingFields,PromptPlanLibrary,SettingsPromptPlansPanel,setPlaybookConversationsProvider}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const nodes=tree=>Array.isArray(tree)?tree.flatMap(nodes):tree?.props?[tree,...nodes(tree.props.children)]:[];
 const settle=async()=>{for(let i=0;i<50;i++)await Promise.resolve();};
 function fixture(){
@@ -62,6 +62,45 @@ test('customer picker saves only the current account conversation, and inherit c
   picker().props.onChange('');
   assert.deepEqual(playbookState.settings.aiPlaybookBindings,{});
   assert.ok(!nodes(PlaybookBinding({chatId:'chat'})).some(node=>node.type===PlaybookSelect),'unknown account cannot create a global override');
+});
+
+test('a folder Playbook change updates another account’s chat label without replacing a personal choice', t => {
+  const ui = fixture();
+  const chats = [
+    { id: 'nested', accountId: 'a', contactId: 'imported' },
+    { id: 'other-account-chat', accountId: 'b', contactId: 'actual' },
+  ];
+  const contacts = [
+    { id: 'imported', phone: '+12025550100' },
+    { id: 'actual', phone: '+12025550100' },
+  ];
+  setPlaybookConversationsProvider(() => ({ chats, contacts }));
+  t.after(() => setPlaybookConversationsProvider());
+  const books = ['original', 'updated', 'personal'].map(id => ({
+    id, name: id, musePath: `/workspace/playbooks/${id}.md`, content: '', summary: '',
+  }));
+  const scope = { type: 'all' };
+  const folders = [
+    { id: 'parent', chatIds: ['direct'], scope, aiPlaybookId: 'original' },
+    { id: 'child', parentId: 'parent', chatIds: ['nested'], scope },
+  ];
+  playbookState.updateSettings({ aiProvider: 'muse', aiPlaybooks: books, chatFolders: folders });
+  const picker = (chatId, accountId) => ui.render(() => PlaybookBinding({ chatId, accountId }))
+    .find(node => node.type === PlaybookSelect).props;
+  const inheritedOption = props => nodes(PlaybookSelect(props))
+    .find(node => node.type === 'option' && node.props.value === '').props.children;
+
+  assert.equal(picker('other-account-chat', 'b').value, '');
+  assert.equal(inheritedOption(picker('other-account-chat', 'b')), 'playbook.inherit · original.md');
+  picker('direct', 'a').onChange('personal');
+  playbookState.updateSettings({ chatFolders: [{ ...folders[0], aiPlaybookId: 'updated' }, folders[1]] });
+  assert.equal(picker('direct', 'a').value, 'personal');
+  assert.equal(inheritedOption(picker('other-account-chat', 'b')), 'playbook.inherit · updated.md');
+  assert.deepEqual(playbookState.settings.aiPlaybookBindings, { '["a","direct"]': 'personal' });
+
+  picker('direct', 'a').onChange('');
+  assert.equal(picker('direct', 'a').value, '');
+  assert.equal(inheritedOption(picker('direct', 'a')), 'playbook.inherit · updated.md');
 });
 
 test('chat Playbook follows the current AI provider and opens its library for Muse', () => {

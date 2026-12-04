@@ -7,6 +7,7 @@ import {
   MAX_WHATSAPP_AUDIO_SECONDS,
   parseDataUrl,
   safeVideoThumbnail,
+  whatsappAudioMime,
 } from "./audioConvert.mjs";
 import { tryHandleGroupRoutes } from "./groupRoutes.mjs";
 import { tryHandleGroupWriteRoutes } from "./groupWriteRoutes.mjs";
@@ -595,9 +596,10 @@ if (req.method === "POST" && url.pathname === "/restart") {
             quotedOpt ? { quoted: quotedOpt } : undefined
           );
         } else if (hasAudioUrl) {
+          const { buffer } = await downloadRemoteMedia(audioUrl, MAX_AUDIO_FILE_BYTES);
           result = await sendMessage(jid, {
-            audio: (await downloadRemoteMedia(audioUrl, MAX_AUDIO_FILE_BYTES)).buffer,
-            mimetype: mimeIn || "audio/mpeg",
+            audio: buffer,
+            mimetype: whatsappAudioMime(buffer, mimeIn || "audio/mpeg"),
             ptt: ptt === true,
           }, quotedOpt ? { quoted: quotedOpt } : undefined);
         } else if (hasAudio || mediaType === "audio" || mediaType === "ptt") {
@@ -627,7 +629,7 @@ if (req.method === "POST" && url.pathname === "/restart") {
               return json(res, 400, { error: "音频过大（上限 16 MiB）" });
             }
             buf = parsed.buf;
-            mimetype = mimeIn || parsed.mime || "audio/mp4";
+            mimetype = whatsappAudioMime(buf, mimeIn || parsed.mime || "audio/mp4");
           }
           console.log(
             `[ptt] converted ogg bytes=${buf.length} waveform=${waveform?.length || 0}`

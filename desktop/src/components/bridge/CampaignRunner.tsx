@@ -24,6 +24,7 @@ import { broadcastItemMedia, campaignHasMedia, confirmedBroadcastMessage } from 
 import { translateCurrent } from "@/i18n";
 import { alternateSendAccounts } from "@/lib/alternateSendAccounts";
 import { globalSendReadyAt } from "@/channels/rateLimit";
+import { findAccountPrivateChat } from "@/store/chatDuplicateMerge";
 
 type CampaignSendResult = {
   ok: boolean;
@@ -81,7 +82,7 @@ async function sendBroadcastMedia(opts: {
     sending: false,
     stickToBottom: () => {},
     resolveRecipient: () => ({
-      contact: { id: item.contactId },
+      contact: { id: state.chats.find(chat => chat.id === chatId)?.contactId || item.contactId },
       recipient: item.phoneE164,
     }),
     // 广播逐条不弹 toast（进度面板可见），失败靠 item.error 记录
@@ -323,10 +324,11 @@ export function CampaignRunner() {
           retryAt: undefined,
         });
 
-        const chatId = state.ensureChatForContact(
-          item.contactId,
-          accountId
-        );
+        const contact = state.contacts.find(candidate => candidate.id === item.contactId);
+        const existingChat = !android && contact
+          ? findAccountPrivateChat(state.chats, state.contacts, contact, accountId)
+          : undefined;
+        const chatId = existingChat?.id ?? state.ensureChatForContact(item.contactId, accountId);
         if (!chatId) {
           state.patchBroadcastItem(campaign.id, item.id, {
             status: "failed",
@@ -339,6 +341,7 @@ export function CampaignRunner() {
         const selectionState = useAppStore.getState();
         const selectedChat = selectionState.chats?.find(chat => chat.id === selectionState.selectedChatId);
         // In the collapsed multi-account sidebar, keep the open transcript on this campaign's account.
+        const chatContactId = selectionState.chats.find(chat => chat.id === chatId)?.contactId || item.contactId;
         if (selectedChat?.contactId === item.contactId) selectionState.setSelectedChat(chatId, accountId);
 
         const hasMedia = broadcastItemMedia(campaign, item).length > 0;
@@ -370,7 +373,7 @@ export function CampaignRunner() {
           msgId = state.enqueueOutgoingMessage({
             body: item.bodyRendered,
             chatId,
-            contactId: item.contactId,
+            contactId: chatContactId,
             phoneE164: item.phoneE164,
             channelId,
             accountId,

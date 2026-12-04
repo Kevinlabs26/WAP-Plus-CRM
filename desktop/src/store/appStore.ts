@@ -2,6 +2,7 @@ import { gateConfigFromRuntime, sendRuntimeFromSettings } from "@/channels";
 import { setSendGateConfigProvider } from "@/channels/sendGate";
 import { setMusePrivacyGateMessageProvider, setMusePrivacyIdentityProvider, setMusePrivacySettingsProvider } from "@/lib/museChatPrivacy";
 import { setAiPrivacyPolicyProvider } from "@/lib/aiPrivacy";
+import { setPlaybookConversationsProvider } from "@/lib/aiPlaybooks";
 import { normalizeLocale, translate } from "../i18n/core.ts";
 import { create } from "zustand";
 import type { AppState, AppSettings, SliceContext } from "./types";
@@ -96,6 +97,8 @@ export const useAppStore = create<AppState>((set, get) => {
     ...mixins.contactMergeActions,
   };
 });
+
+setPlaybookConversationsProvider(useAppStore.getState);
 
 setSendGateConfigProvider(() => {
   const state = useAppStore.getState();

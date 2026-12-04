@@ -38,6 +38,7 @@ import { buildPersistSlice, flushPersist, primePersistBaseline } from "./persist
 import { cacheMediaUrl, readMediaCache, dropMediaCache } from "@/lib/mediaCache";
 import { restoreChatDrafts } from "@/lib/chatDrafts";
 import { remapPromptPlanBindings } from "@/lib/promptPlans";
+import { remapPlaybookBindings } from "@/lib/aiPlaybooks";
 
 const blankData = (settings: AppSettings = defaultSettings as AppSettings): PersistSlice => ({
   phones: [],
@@ -318,6 +319,7 @@ export function createBootSlice({
       settingsNorm.chatFolders = cleanedFolderRefs.folders;
       settingsNorm.chatFolderClones = cleanedFolderRefs.clones;
       if (mergedLocalChats.replacements.size) {
+        settingsNorm.aiPlaybookBindings = remapPlaybookBindings(settingsNorm.aiPlaybookBindings, mergedLocalChats.replacements);
         settingsNorm.aiPromptPlanByChat = remapPromptPlanBindings(settingsNorm.aiPromptPlanByChat, mergedLocalChats.replacements);
       }
       const validLeadChatIds = new Set(chats.map((chat) => chat.id));
