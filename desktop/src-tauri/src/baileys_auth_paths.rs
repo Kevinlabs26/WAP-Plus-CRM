@@ -131,30 +131,35 @@ fn find_bundled_sidecar(exe_dir: &Path) -> Option<(Command, String)> {
     None
 }
 
+/// Select the bundled FFmpeg sidecar when present, falling back to dev binaries in debug builds.
+pub(crate) fn select_ffmpeg_path(bundled: PathBuf, dev_path: PathBuf) -> PathBuf {
+    if bundled.is_file() {
+        return bundled;
+    }
+    if cfg!(debug_assertions) && dev_path.is_file() {
+        return dev_path;
+    }
+    bundled
+}
+
 /// Attach platform FFmpeg sidecar path to a Baileys child process command.
 pub fn configure_ffmpeg_env(command: &mut Command) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let ffmpeg = if cfg!(debug_assertions) {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries/ffmpeg-x86_64-pc-windows-msvc.exe")
-        } else {
-            std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("ffmpeg.exe")
-        };
-        command.env("WAP_FFMPEG_PATH", ffmpeg);
+        let bundled = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("ffmpeg.exe");
+        let dev_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries/ffmpeg-x86_64-pc-windows-msvc.exe");
+        command.env("WAP_FFMPEG_PATH", select_ffmpeg_path(bundled, dev_path));
     }
     #[cfg(target_os = "macos")]
     {
-        let ffmpeg = if cfg!(debug_assertions) {
-            let binary_name = if cfg!(target_arch = "aarch64") {
-                "ffmpeg-aarch64-apple-darwin"
-            } else {
-                "ffmpeg-x86_64-apple-darwin"
-            };
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries").join(binary_name)
+        let bundled = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("ffmpeg");
+        let binary_name = if cfg!(target_arch = "aarch64") {
+            "ffmpeg-aarch64-apple-darwin"
         } else {
-            std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("ffmpeg")
+            "ffmpeg-x86_64-apple-darwin"
         };
-        command.env("WAP_FFMPEG_PATH", ffmpeg);
+        let dev_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries").join(binary_name);
+        command.env("WAP_FFMPEG_PATH", select_ffmpeg_path(bundled, dev_path));
     }
     let _ = command;
     Ok(())

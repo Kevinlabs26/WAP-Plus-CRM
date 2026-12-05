@@ -172,3 +172,21 @@ fn pool_health_reports_idle_when_unstarted_and_reads_live_metrics() {
         assert!(active.iter().any(|v| v == "wa-a") && active.iter().any(|v| v == "wa-b"));
     }
 }
+
+#[test]
+fn select_ffmpeg_path_prefers_existing_bundled_binary_and_falls_back_in_debug() {
+    let root = std::env::temp_dir().join(format!("wap-ffmpeg-path-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let bundled = root.join("ffmpeg");
+    let dev = root.join("dev-ffmpeg");
+    std::fs::write(&dev, b"dev").unwrap();
+
+    // When only dev binary exists, debug builds fall back to it; release builds keep bundled.
+    let expected_fallback = if cfg!(debug_assertions) { &dev } else { &bundled };
+    assert_eq!(crate::baileys_auth_paths::select_ffmpeg_path(bundled.clone(), dev.clone()), *expected_fallback);
+
+    // When bundled binary exists alongside the executable (e.g. macOS debug DMG bundle), prefer it.
+    std::fs::write(&bundled, b"bundled").unwrap();
+    assert_eq!(crate::baileys_auth_paths::select_ffmpeg_path(bundled.clone(), dev), bundled);
+    std::fs::remove_dir_all(root).unwrap();
+}
