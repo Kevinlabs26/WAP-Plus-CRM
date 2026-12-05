@@ -23,6 +23,7 @@ mod google_drive;
 mod image_library;
 mod image_library_import;
 mod muse_web;
+mod muse_web_macos;
 mod ollama;
 mod ollama_hardware;
 mod protocol;
@@ -114,6 +115,7 @@ pub fn run() {
         .manage(muse_web::MuseWebState::default())
         .manage(ollama::OllamaRequests::default())
         .setup(|app| {
+            muse_web_macos::disable_macos_app_nap();
             app.manage(app_instance::AppInstanceGuard::acquire(&app.path().app_data_dir()?)?);
             let conn = db::open_db(app.handle())?;
             app.manage(DbState(Mutex::new(conn)));
@@ -299,8 +301,14 @@ pub fn run() {
         .expect("error while building WAP Plus CRM")
         .run(|_app, _event| {
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = _event {
-                show_main_window(_app);
+            if let tauri::RunEvent::Reopen { has_visible_windows, .. } = _event {
+                let main_visible = _app
+                    .get_webview_window("main")
+                    .and_then(|window| window.is_visible().ok())
+                    .unwrap_or(false);
+                if !has_visible_windows || !main_visible {
+                    show_main_window(_app);
+                }
             }
         });
 }

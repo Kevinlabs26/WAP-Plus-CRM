@@ -920,9 +920,9 @@ fn muse_window_for(
     let label = account_window_label(&account, media);
     if let Some(window) = app.get_webview_window(&label) {
         if visible {
-            window.show().map_err(|e| e.to_string())?;
-            window.unminimize().map_err(|e| e.to_string())?;
-            window.set_focus().map_err(|e| e.to_string())?;
+            crate::muse_web_macos::restore_foreground_window(&window)?;
+        } else if crate::muse_web_macos::is_background_parked(&label) {
+            crate::muse_web_macos::park_background_window(&window);
         }
         return Ok(window);
     }
@@ -948,12 +948,14 @@ fn muse_window_for(
         tauri::webview::NewWindowResponse::Allow
     });
     #[cfg(target_os = "macos")]
-    let builder = if muse_has_isolated_profiles() {
-        builder
-            .data_store_identifier(muse_profile_identifier(&account)?)
-            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
-    } else {
-        builder
+    let builder = {
+        let builder = builder
+            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+        if muse_has_isolated_profiles() {
+            builder.data_store_identifier(muse_profile_identifier(&account)?)
+        } else {
+            builder
+        }
     };
     let window = builder
     .build()
@@ -967,13 +969,13 @@ fn muse_window_for(
                 return;
             }
             api.prevent_close();
-            let _ = hidden.hide();
+            crate::muse_web_macos::hide_or_park_window(&hidden);
         }
     });
     if visible {
-        window.show().map_err(|e| e.to_string())?;
-        window.unminimize().map_err(|e| e.to_string())?;
-        window.set_focus().map_err(|e| e.to_string())?;
+        crate::muse_web_macos::restore_foreground_window(&window)?;
+    } else {
+        crate::muse_web_macos::park_background_window(&window);
     }
     Ok(window)
 }
@@ -1101,12 +1103,14 @@ async fn open_or_update_muse_workspace(
             tauri::webview::NewWindowResponse::Allow
         });
         #[cfg(target_os = "macos")]
-        let content = if muse_has_isolated_profiles() {
-            content
-                .data_store_identifier(muse_profile_identifier(account)?)
-                .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
-        } else {
-            content
+        let content = {
+            let content = content
+                .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+            if muse_has_isolated_profiles() {
+                content.data_store_identifier(muse_profile_identifier(account)?)
+            } else {
+                content
+            }
         };
         let content = parent.add_child(
             content,
@@ -1179,7 +1183,7 @@ pub async fn muse_web_open(
     open_or_update_muse_workspace(&app, &root, &account, true).await?;
     for existing_account in &pool.accounts {
         if let Some(window) = app.get_webview_window(&account_window_label(existing_account, false)) {
-            let _ = window.hide();
+            crate::muse_web_macos::hide_or_park_window(&window);
         }
     }
     Ok(())
@@ -1672,9 +1676,11 @@ pub async fn muse_web_account_remove(
         *state.workspace_account.lock().map_err(|_| "Muse 工作台状态不可用")? = Some(fallback_id.clone());
     }
     for media in [false, true] {
-        if let Some(window) = app.get_webview_window(&account_window_label(&removed, media)) {
+        let window_label = account_window_label(&removed, media);
+        if let Some(window) = app.get_webview_window(&window_label) {
             window.destroy().map_err(|error| error.to_string())?;
         }
+        crate::muse_web_macos::forget_parked_window(&window_label);
     }
 
     pool.accounts.retain(|account| account.id != account_id);
@@ -1842,7 +1848,10 @@ async fn wait_for_connection(
         let now = tokio::time::Instant::now();
         if connection_retry_due(&state_name, &mut retry_at, now, deadline, operation.is_some()) {
             // Restart from the Muse entry point before submitting anything.
-            window.navigate("https://muse.ai/".parse().unwrap()).map_err(|_| "Muse 自动重连失败".to_string())?;
+            crate::muse_web_macos::wake_if_background_parked(window);
+            window
+                .navigate("https://muse.ai/thread/new".parse().unwrap())
+                .map_err(|_| "Muse 自动重连失败".to_string())?;
             login_since = None;
             continue;
         }
@@ -1919,12 +1928,15 @@ pub async fn muse_web_status(
     } else {
         let existed = app.get_webview_window(&label).is_some();
         let window = muse_window_for(&app, false, media, Some(&account.id))?;
-        let retry = cfg!(target_os = "macos") && !media
-            && window.is_visible().ok() == Some(false);
+        let retry = cfg!(target_os = "macos")
+            && !media
+            && (!window.is_visible().unwrap_or(false)
+                || crate::muse_web_macos::is_background_parked(&label));
         let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
         let result = wait_for_connection(window.as_ref(), None, timeout, retry).await;
         if !existed {
             let _ = window.destroy();
+            crate::muse_web_macos::forget_parked_window(&label);
         }
         result?
     };
@@ -2223,6 +2235,7 @@ pub async fn muse_web_generate(
     let pool = load_muse_account_pool(&app_root)?;
     let account = account_from_pool(&pool, account_id.as_deref())?;
     let _guard = try_muse_operation(&state, &account.id, expect_media)?;
+    let window_label = account_window_label(&account, expect_media);
     let mut summary_requests = 0;
     let mut summary_failed = false;
     let mut may_have_submitted = false;
@@ -2281,6 +2294,20 @@ pub async fn muse_web_generate(
     .await;
     if let Ok(mut cancelled) = state.cancelled.lock() {
         cancelled.remove(&request_id);
+    }
+    if let Err(ref error) = result {
+        if let Some(window) = app.get_webview_window(&window_label) {
+            let background_only = !window.is_visible().unwrap_or(false)
+                || crate::muse_web_macos::is_background_parked(&window_label);
+            if crate::muse_web_macos::should_recycle_stalled_window(
+                error,
+                may_have_submitted,
+                background_only,
+            ) {
+                let _ = window.destroy();
+                crate::muse_web_macos::forget_parked_window(&window_label);
+            }
+        }
     }
     Ok(match result {
         Ok(output) => MuseGenerateResult {
