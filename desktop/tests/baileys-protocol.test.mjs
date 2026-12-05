@@ -70,19 +70,26 @@ const catalogRoutes = readFileSync(
 assert.match(catalogRoutes, /getCatalog/);
 assert.match(catalogRoutes, /priceAmount1000/);
 
-const bridgeIndex = readFileSync(
-  new URL("../baileys-bridge/index.mjs", import.meta.url),
-  "utf8"
-);
-assert.match(bridgeIndex, /sock\.ev\.on\("labels\.edit"/);
-assert.match(bridgeIndex, /sock\.ev\.on\("labels\.association"/);
-assert.match(bridgeIndex, /eventsDroppedThrough = removed\[removed\.length - 1\]\?\.seq/);
-assert.match(bridgeIndex, /shouldSyncHistoryMessage: \(\) => true/);
-assert.match(bridgeIndex, /FULL_HISTORY_SYNC_ON_DEMAND/);
-assert.match(bridgeIndex, /useEncryptedMultiFileAuthState\(\s*authDir,\s*masterKeyBuffer\s*\)/);
-assert.doesNotMatch(bridgeIndex, /auth-state\.json|useAtomicAuthState/);
-assert.match(bridgeIndex, /browser: Browsers\.ubuntu\("Chrome"\)/);
-assert.doesNotMatch(bridgeIndex, /Browsers\.macOS\("Desktop"\)/);
+const bridgeSources = [
+  "../baileys-bridge/index.mjs",
+  "../baileys-bridge/accountSession.mjs",
+  "../baileys-bridge/sessionStorage.mjs",
+  "../baileys-bridge/sessionActions.mjs",
+  "../baileys-bridge/sessionHistoryHandlers.mjs",
+  "../baileys-bridge/sessionRealtimeHandlers.mjs",
+  "../baileys-bridge/sessionTransport.mjs",
+]
+  .map((relPath) => readFileSync(new URL(relPath, import.meta.url), "utf8"))
+  .join("\n");
+assert.match(bridgeSources, /sock\.ev\.on\("labels\.edit"/);
+assert.match(bridgeSources, /sock\.ev\.on\("labels\.association"/);
+assert.match(bridgeSources, /eventsDroppedThrough = removed\[removed\.length - 1\]\?\.seq/);
+assert.match(bridgeSources, /shouldSyncHistoryMessage: \(\) => true/);
+assert.match(bridgeSources, /FULL_HISTORY_SYNC_ON_DEMAND/);
+assert.match(bridgeSources, /useEncryptedMultiFileAuthState\(\s*authDir,\s*masterKeyBuffer\s*\)/);
+assert.doesNotMatch(bridgeSources, /auth-state\.json|useAtomicAuthState/);
+assert.match(bridgeSources, /browser: Browsers\.ubuntu\("Chrome"\)/);
+assert.doesNotMatch(bridgeSources, /Browsers\.macOS\("Desktop"\)/);
 
 const audioConvert = readFileSync(
   new URL("../baileys-bridge/audioConvert.mjs", import.meta.url),
@@ -96,7 +103,7 @@ assert.match(audioConvert, /timeoutMs: FFMPEG_AUDIO_TIMEOUT_MS/);
 assert.match(audioConvert, /timeoutMs: FFMPEG_GIF_TIMEOUT_MS/);
 
 const watcher = readFileSync(
-  new URL("../src/components/bridge/BaileysWatcher.tsx", import.meta.url),
+  new URL("../src/components/bridge/baileysStatusSync.ts", import.meta.url),
   "utf8"
 );
 assert.match(watcher, /result\.gap && result\.gap\.count > 0/);

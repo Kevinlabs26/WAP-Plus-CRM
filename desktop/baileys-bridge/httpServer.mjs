@@ -41,7 +41,7 @@ export function createBaileysRequestHandler(getD) {
     try {
       const url = new URL(req.url, `http://127.0.0.1:${d.port}`);
       const expected = req.headers["x-wap-expected-phone"];
-      if (expected && !["/status", "/restart", "/logout", "/pairing-code"].includes(url.pathname)) {
+      if (expected && !["/status", "/stream", "/restart", "/logout", "/pairing-code"].includes(url.pathname)) {
         const ownId = d.statusPayload().user?.id;
         const phone = ownId ? `+${ownId.split("@")[0].split(":")[0]}` : undefined;
         if (phone !== expected) {
@@ -50,6 +50,13 @@ export function createBaileysRequestHandler(getD) {
       }
       if (req.method === "GET" && url.pathname === "/status")
         return json(res, 200, d.statusPayload());
+      if (req.method === "GET" && url.pathname === "/stream") {
+        if (!d.eventStream?.attachClient) {
+          return json(res, 501, { error: "stream unavailable" });
+        }
+        d.eventStream.attachClient(req, res);
+        return;
+      }
       if (req.method === "GET" && url.pathname === "/events") {
         const after = Number(url.searchParams.get("after") || 0);
         if (!Number.isSafeInteger(after) || after < 0) return json(res, 400, { error: "Invalid event cursor" });

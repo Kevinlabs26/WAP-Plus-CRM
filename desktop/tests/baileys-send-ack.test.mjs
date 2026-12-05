@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
-import { getBinaryNodeChildren, jidNormalizedUser, proto } from "baileys";
-import { sendWithAcknowledgement, sendRejectionCode, sendRejectionReason } from "../baileys-bridge/sendAcknowledgement.mjs";
+import { proto } from "baileys";
+import { sendWithAcknowledgement } from "../baileys-bridge/sendAcknowledgement.mjs";
 import { createBaileysRequestHandler } from "../baileys-bridge/httpServer.mjs";
-import { createRecentRecipientReceipts, directReceiptAlternate, historyRecipientReceipt, strongerReceipt } from "../baileys-bridge/deliveryReceipts.mjs";
+import { createRecentRecipientReceipts, historyRecipientReceipt } from "../baileys-bridge/deliveryReceipts.mjs";
+import { attachRealtimeSocketHandlers } from "../baileys-bridge/sessionRealtimeHandlers.mjs";
+import { createSessionActions } from "../baileys-bridge/sessionActions.mjs";
 
 const target = "12025550101@s.whatsapp.net";
 const ackEvent = "CB:ack,class:message";
-const bridge = readFileSync(new URL("../baileys-bridge/index.mjs", import.meta.url), "utf8");
 
 function fakeSocket(handle) {
   const ws = new EventEmitter();
@@ -86,37 +85,50 @@ test("a disconnect or missing server acknowledgement is indeterminate and never 
 
 test("live receipts match verified private addresses and exclude sender and own devices", async () => {
   const events = [];
-  const sock = {ev: new EventEmitter(), ws: new EventEmitter()};
-  const context = {
-    sock, proto, getBinaryNodeChildren, jidNormalizedUser, sendRejectionCode, sendRejectionReason,
-    directReceiptAlternate, strongerReceipt, recentRecipientReceipts: createRecentRecipientReceipts(),
-    messages: new Map(), contacts: new Map([[target, {lidJid:"123456789012345@lid"}]]), myGen:1, connectGeneration:1,
+  const sock = { ev: new EventEmitter(), ws: new EventEmitter() };
+  const recentRecipientReceipts = createRecentRecipientReceipts();
+  attachRealtimeSocketHandlers(sock, {
+    contacts: new Map([[target, { lidJid: "123456789012345@lid" }]]),
+    messages: new Map(),
+    labels: new Map(),
+    chatLabelIds: new Map(),
+    recentRecipientReceipts,
+    groupMetadataCache: new Map(),
+    groupService: { applyGroupSummary() {} },
+    blocklistService: { applyBlocklistSnapshot() {}, applyBlocklistUpdate() {} },
+    isSelfJid: (jid) => jid === "12025550100@s.whatsapp.net",
+    isIgnoredJid: (jid) => jid.endsWith("@broadcast"),
+    upsertContact() {},
     async resolvePnJid() { return target; },
-    isSelfJid: jid => jid === "12025550100@s.whatsapp.net",
-    isIgnoredJid: jid => jid.endsWith("@broadcast"),
-    push(type,payload) { events.push({type, ...payload}); },
-  };
-  const start = bridge.indexOf('    sock.ev.on("messages.update"');
-  runInNewContext(bridge.slice(start, bridge.indexOf("    // 对方正在输入", start)), context);
+    findContactByAnyJid() {},
+    contactPayload() {},
+    ingestMessage() {},
+    scheduleContactsPush() {},
+    push(type, payload) { events.push({ type, ...payload }); },
+    logger: { debug() {} },
+    recordPresenceDebug() {},
+    getGeneration: () => 1,
+    activeGeneration: () => 1,
+  });
   for (const type of ["sender", "read-self", "retry"]) {
-    sock.ws.emit("CB:receipt", {attrs:{id:"one",from:target,type}});
+    sock.ws.emit("CB:receipt", { attrs: { id: "one", from: target, type } });
   }
-  sock.ws.emit("CB:receipt", {attrs:{id:"one",from:"12025550100@s.whatsapp.net"}});
-  sock.ws.emit("CB:receipt", {attrs:{id:"one",from:"1-2@g.us"}});
-  assert.equal(events.length,0);
-  const key={id:"one",remoteJid:target,fromMe:true};
-  sock.ev.emit("messages.update", [{key,update:{status:proto.WebMessageInfo.Status.ERROR,messageStubParameters:["479"]}}]);
-  assert.equal(events[0].items[0].ack,"failed");
-  assert.match(events[0].items[0].error,/479/);
-  sock.ws.emit("CB:receipt", {attrs:{id:"one",from:target},content:[{tag:"list",content:[{tag:"item",attrs:{id:"two"}}]}]});
-  assert.equal(events[1].items.map(item => item.id).join(","), "one,two");
-  assert.equal(events[1].items[0].ack,"delivered");
-  assert.equal(events[1].items[0].remoteJid,target);
+  sock.ws.emit("CB:receipt", { attrs: { id: "one", from: "12025550100@s.whatsapp.net" } });
+  sock.ws.emit("CB:receipt", { attrs: { id: "one", from: "1-2@g.us" } });
+  assert.equal(events.length, 0);
+  const key = { id: "one", remoteJid: target, fromMe: true };
+  sock.ev.emit("messages.update", [{ key, update: { status: proto.WebMessageInfo.Status.ERROR, messageStubParameters: ["479"] } }]);
+  assert.equal(events[0].items[0].ack, "failed");
+  assert.match(events[0].items[0].error, /479/);
+  sock.ws.emit("CB:receipt", { attrs: { id: "one", from: target }, content: [{ tag: "list", content: [{ tag: "item", attrs: { id: "two" } }] }] });
+  assert.equal(events[1].items.map((item) => item.id).join(","), "one,two");
+  assert.equal(events[1].items[0].ack, "delivered");
+  assert.equal(events[1].items[0].remoteJid, target);
   await new Promise(setImmediate);
-  assert.equal(events[2].items[0].remoteJid,"123456789012345@lid");
-  assert.equal(context.recentRecipientReceipts.get(target,"one"),"delivered");
-  assert.equal(context.recentRecipientReceipts.get("123456789012345@lid","one"),"delivered");
-  assert.equal(context.recentRecipientReceipts.get("123456789012346@lid","one"),undefined);
+  assert.equal(events[2].items[0].remoteJid, "123456789012345@lid");
+  assert.equal(recentRecipientReceipts.get(target, "one"), "delivered");
+  assert.equal(recentRecipientReceipts.get("123456789012345@lid", "one"), "delivered");
+  assert.equal(recentRecipientReceipts.get("123456789012346@lid", "one"), undefined);
 });
 
 test("history restores confirmed one-to-one voice receipts and ignores unrelated or missing proof", () => {
@@ -145,12 +157,16 @@ test("an early recipient receipt expires and cannot downgrade or move to another
 });
 
 test("explicit international numbers are never routed as WhatsApp internal IDs", async () => {
-  const start = bridge.indexOf("function resolveSendJid(");
-  const end = bridge.indexOf("async function requestPairingCode",start);
-  const resolveSendJid = runInNewContext(bridge.slice(start,end) + ";resolveSendJid", {
+  const { resolveSendJid } = createSessionActions({
+    accountId: "wa-test",
+    eventSpool: { health: { blocked: false } },
+    push() {},
     findContactByAnyJid() {},
     async resolvePnJid() { return ""; },
+    getSocket: () => null,
+    getConnection: () => "starting",
+    getConnectPromise: () => null,
   });
-  assert.equal(await resolveSendJid("+12025550101001"),"12025550101001@s.whatsapp.net");
-  assert.equal(await resolveSendJid("12025550101001@lid"),"12025550101001@lid");
+  assert.equal(await resolveSendJid("+12025550101001"), "12025550101001@s.whatsapp.net");
+  assert.equal(await resolveSendJid("12025550101001@lid"), "12025550101001@lid");
 });
