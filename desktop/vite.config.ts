@@ -58,6 +58,20 @@ export default defineConfig({
             if (normalized.includes("/xlsx/")) {
               return "vendor-xlsx";
             }
+            if (
+              normalized.includes("/franc-min/") ||
+              normalized.includes("/trigram-utils/") ||
+              normalized.includes("/n-gram/") ||
+              normalized.includes("/collapse-white-space/")
+            ) {
+              return "vendor-lang";
+            }
+            if (
+              normalized.includes("/libphonenumber-js/") ||
+              normalized.includes("/countries-and-timezones/")
+            ) {
+              return "vendor-geo-phone";
+            }
             return undefined;
           }
           if (normalized.includes("/src/i18n/locales/zh-CN")) {

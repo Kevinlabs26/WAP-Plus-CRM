@@ -21,7 +21,7 @@ import { AppLockOverlay, type AppLockMode } from "@/components/AppLockOverlay";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { Button } from "@/components/ui/primitives";
 import { BootSplash } from "@/components/BootSplash";
-import { useI18n } from "@/i18n";
+import { ensureLocaleLoaded, normalizeLocale, useI18n } from "@/i18n";
 import { ChatWelcome } from "@/components/chat/ChatWelcome";
 import { VoicePlaybackHost } from "@/components/chat/VoiceBubble";
 import { AutomaticBackupWatcher } from "@/components/bridge/AutomaticBackupWatcher";
@@ -773,6 +773,7 @@ export default function App() {
       try {
         await hydrateOnce(hydrate);
         primePersistBaseline(() => useAppStore.getState());
+        await ensureLocaleLoaded(normalizeLocale(useAppStore.getState().settings.uiLanguage));
       } catch (error) {
         // 数据加载失败绝不能静默继续：persist() 在 hydrated=false 时拒绝写盘，
         // 用户会进入一个看似正常但全空的界面，操作只存内存、关窗即丢。
