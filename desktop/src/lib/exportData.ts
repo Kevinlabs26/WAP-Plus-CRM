@@ -57,6 +57,7 @@ export type SettingsSafeExport = {
   bridgeHost: string;
   bridgePort: number;
   aiProvider: AppSettings["aiProvider"];
+  aiMuseFallbackProvider?: AppSettings["aiMuseFallbackProvider"];
   aiModel: string;
   ollamaUrl: string;
   /** 自定义 OpenAI 兼容端点（非敏感，恢复后免重填） */
@@ -186,6 +187,7 @@ export function buildSettingsSafe(settings: AppSettings): SettingsSafeExport {
     bridgeHost: settings.bridgeHost,
     bridgePort: settings.bridgePort,
     aiProvider: settings.aiProvider,
+    aiMuseFallbackProvider: settings.aiMuseFallbackProvider,
     aiModel: settings.aiModel,
     ollamaUrl: settings.ollamaUrl,
     customAiBaseUrl: settings.customAiBaseUrl || "",

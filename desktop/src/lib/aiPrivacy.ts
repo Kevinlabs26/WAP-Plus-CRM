@@ -54,6 +54,33 @@ export function redactAiContent(text: string | undefined): string | undefined {
   return output;
 }
 
-export function checkAiMessages<T extends { content: string }[]>(messages: T): T {
-  return messages.map(message => ({ ...message, content: redactAiContent(message.content) ?? "" })) as T;
+export type AiMessageContentPart =
+  | { type: "text"; text: string }
+  | { type: string; [key: string]: unknown };
+
+export type AiPrivacyMessage = {
+  role?: string;
+  content: string | AiMessageContentPart[];
+};
+
+function redactMessageContent(content: string): string;
+function redactMessageContent(content: AiMessageContentPart[]): AiMessageContentPart[];
+function redactMessageContent(content: string | AiMessageContentPart[]): string | AiMessageContentPart[];
+function redactMessageContent(content: string | AiMessageContentPart[]): string | AiMessageContentPart[] {
+  if (typeof content === "string") return redactAiContent(content) ?? "";
+  return content.map((part) => {
+    if (part && typeof part === "object" && part.type === "text" && typeof part.text === "string") {
+      return { ...part, text: redactAiContent(part.text) ?? "" };
+    }
+    return part;
+  });
+}
+
+export function checkAiMessages<T extends { content: string }[]>(messages: T): T;
+export function checkAiMessages<T extends AiPrivacyMessage[]>(messages: T): T;
+export function checkAiMessages<T extends AiPrivacyMessage[]>(messages: T): T {
+  return messages.map((message) => ({
+    ...message,
+    content: redactMessageContent(message.content),
+  })) as T;
 }

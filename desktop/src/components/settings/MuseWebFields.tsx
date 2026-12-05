@@ -10,6 +10,7 @@ import { MuseQueueStatus } from './MuseQueueStatus';
 import { useDetailsMenu } from '@/components/ui/useDetailsMenu';
 import { backgroundPlaybookSyncStatus, subscribeBackgroundPlaybookSync, toggleBackgroundPlaybookSync } from '@/components/bridge/PlaybookSyncWatcher';
 import { cancelActiveMuseRequest, getActiveMuseRequests, subscribeActiveMuseRequests } from '@/lib/museWeb';
+import type { MuseFallbackProvider } from '@/lib/aiFailover';
 
 type AccountState = Pick<MuseWebStatus, 'ready' | 'state' | 'message'> & {checkedAt?:number};
 
@@ -21,6 +22,7 @@ export function MuseWebFields(){
   const outreachMuseAccountId=useAppStore(state=>state.settings.aiOutreachMuseAccountId);
   const autoReplyAccountIds=useAppStore(state=>state.settings.museAutoReplyAccountIds);
   const crmAgentMuseAccountId=useAppStore(state=>state.settings.crmAgentMuseAccountId);
+  const museFallbackProvider=useAppStore(state=>state.settings.aiMuseFallbackProvider);
   const accountChecks=useAppStore(state=>state.settings.museAccountChecks);
   const privacyByAccountId=useAppStore(state=>state.settings.musePrivacyByAccountId);
   const [statuses,setStatuses]=useState<Record<string,AccountState>>({});
@@ -229,6 +231,20 @@ export function MuseWebFields(){
       </select>
       <p className="text-2xs text-zinc-500">{t('muse.outreachAccountHint')}</p>
     </div>}
+    <div className="space-y-1.5">
+      <label className="block text-xs font-medium text-zinc-300" htmlFor="muse-fallback-provider">{t('muse.fallbackProvider')}</label>
+      <select id="muse-fallback-provider" className="ui-control h-8 w-full px-2 text-xs" value={museFallbackProvider} disabled={busy} onChange={event=>useAppStore.getState().updateSettings({aiMuseFallbackProvider:event.target.value as MuseFallbackProvider})}>
+        <option value="">{t('muse.fallbackProviderOff')}</option>
+        <option value="auto">{t('muse.fallbackProviderAuto')}</option>
+        <option value="gemini">Google Gemini</option>
+        <option value="openai">OpenAI</option>
+        <option value="openrouter">OpenRouter</option>
+        <option value="groq">Groq</option>
+        <option value="vertex">Vertex AI</option>
+        <option value="custom">OpenAI Compatible</option>
+      </select>
+      <p className="text-2xs text-zinc-500">{t('muse.fallbackProviderHint')}</p>
+    </div>
     {!pool&&<p className="text-xs text-zinc-500">{t('muse.poolLoading')}</p>}
     <p className="text-2xs text-zinc-500">{t('muse.poolHint')}</p>
     <p className="text-2xs text-zinc-500" title={t('muse.rollover')}>{t('muse.hint')}</p>

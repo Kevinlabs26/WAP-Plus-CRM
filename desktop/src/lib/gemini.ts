@@ -117,6 +117,7 @@ export async function geminiGenerate(opts: GeminiCredentials & {
   model?: string;
   system?: string;
   user: string;
+  inlineImages?: Array<{ mimeType: string; data: string }>;
   temperature?: number;
   json?: boolean;
   responseJsonSchema?: Record<string, unknown>;
@@ -138,8 +139,14 @@ export async function geminiGenerate(opts: GeminiCredentials & {
     generationConfig.maxOutputTokens = opts.maxOutputTokens;
   }
   if (opts.thinkingLevel) generationConfig.thinkingConfig = { thinkingLevel: opts.thinkingLevel };
+  const userParts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+    { text: user },
+    ...(opts.inlineImages || []).map((image) => ({
+      inlineData: { mimeType: image.mimeType, data: image.data },
+    })),
+  ];
   const body: Record<string, unknown> = {
-    contents: [{ role: "user", parts: [{ text: user }] }],
+    contents: [{ role: "user", parts: userParts }],
     generationConfig,
   };
   if (system?.trim()) {

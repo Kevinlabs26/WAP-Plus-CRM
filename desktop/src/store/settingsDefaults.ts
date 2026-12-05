@@ -2,6 +2,7 @@ import { normalizePlaybookPlans, normalizePlaybookSchedule, type PlaybookPlan, t
 import { autoReplyDelayRange } from "@/lib/autoReplyDelay";
 import { OLLAMA_DEFAULT_URL, stripRetiredAiSettings } from "@/lib/retiredAiServices";
 import { normalizeAiReplyTaskRecords, type AiReplyTaskRecord } from "@/lib/aiTaskRecords";
+import { normalizeMuseFallbackProvider, type MuseFallbackProvider } from "@/lib/aiFailover";
 import type { AutoReplyMode } from "@/lib/autoReplyScope";
 import { normalizePlaybooks, normalizePlaybookBindings, type AiPlaybook } from "@/lib/aiPlaybooks";
 import { validTimeZone } from "@/lib/timeZone";
@@ -246,6 +247,8 @@ export interface SettingsShape {
   museAutoReplyAccountIds: string[] | null;
   /** Optional Muse account used to interpret local CRM agent requests. */
   crmAgentMuseAccountId: string;
+  /** Optional direct-API fallback provider when Muse is unavailable. */
+  aiMuseFallbackProvider: MuseFallbackProvider;
   aiTaskDismissedIds: string[];
   aiReplyTaskRecords: AiReplyTaskRecord[];
   /** AI 回复的本人时区；空值跟随电脑时区。 */
@@ -473,6 +476,7 @@ export const defaultSettings: SettingsShape = {
   aiOutreachMuseAccountId: "",
   museAutoReplyAccountIds: null,
   crmAgentMuseAccountId: "",
+  aiMuseFallbackProvider: "",
   aiTaskDismissedIds: [],
   aiReplyTaskRecords: [],
   aiTimeZone: "",
@@ -921,6 +925,7 @@ export function normalizeLoadedSettings(
     ? [...new Set(merged.museAutoReplyAccountIds.filter((value): value is string => typeof value === "string" && !!value.trim() && value.length <= 120).map(value => value.trim()))].slice(0, 12)
     : [];
   merged.crmAgentMuseAccountId = typeof merged.crmAgentMuseAccountId === "string" ? merged.crmAgentMuseAccountId.trim().slice(0,120) : "";
+  merged.aiMuseFallbackProvider = normalizeMuseFallbackProvider(merged.aiMuseFallbackProvider);
   merged.aiTaskDismissedIds = Array.isArray(merged.aiTaskDismissedIds)?[...new Set(merged.aiTaskDismissedIds.filter((value):value is string=>typeof value==="string"&&value.length>0&&value.length<=600))].slice(-50_000):[];
   merged.aiReplyTaskRecords = normalizeAiReplyTaskRecords(merged.aiReplyTaskRecords);
   merged.aiAutoReplyModeByChatId = Object.fromEntries(
