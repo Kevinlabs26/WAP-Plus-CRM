@@ -29,6 +29,7 @@ import {
 } from "@/lib/accountWaMeta";
 import { applyOrderAutomation } from "./orderAutomation";
 import { applyFollowUpAutomation } from "./followUpAutomation";
+import { isEligibleForInboundNotification } from "./inboundNotifyPolicy";
 import type { Message } from "@/types/crm";
 import {
   backfillChatPreviewFromMessages,
@@ -531,30 +532,36 @@ export function createIngestSlice({
               liveInboundForAuto = liveInboundForAuto || [];
               liveInboundForAuto.push(...addedInbound);
             }
-            // 收集新增入站消息 → 桌面通知（在 set 之外触发，避免副作用）
-            if (payload.live === true && addedInbound.length) {
-              const contactNameById = new Map(
-                contacts.map((c) => [c.id, c])
+            // Collect newly added inbound messages for desktop notifications outside set().
+            if (addedInbound.length) {
+              const isLivePayload = payload.live === true;
+              const notifyNowMs = Date.now();
+              const eligibleInbound = addedInbound.filter((msg) =>
+                isEligibleForInboundNotification(msg, isLivePayload, notifyNowMs)
               );
-              const unreadByChatId = new Map(
-                chats.map((chat) => [chat.id, chat.unread || 0])
-              );
-              for (const m of addedInbound) {
-                if (m.isGroup && !m.senderName) continue;
-                const c = m.contactId ? contactNameById.get(m.contactId) : undefined;
-                inboundNotifies = inboundNotifies || [];
-                inboundNotifies.push({
-                  messageId: m.id,
-                  chatId: m.chatId,
-                  contactId: m.contactId,
-                  contactName: c?.name || m.senderName || "",
-                  senderName: m.isGroup ? m.senderName : undefined,
-                  avatarUrl: c?.avatarUrl,
-                  unreadCount: unreadByChatId.get(m.chatId),
-                  body: m.body || "",
-                  accountId: deviceId,
-                  isGroup: m.isGroup,
-                });
+              if (eligibleInbound.length) {
+                const contactNameById = new Map(
+                  contacts.map((c) => [c.id, c])
+                );
+                const unreadByChatId = new Map(
+                  chats.map((chat) => [chat.id, chat.unread || 0])
+                );
+                for (const m of eligibleInbound) {
+                  const c = m.contactId ? contactNameById.get(m.contactId) : undefined;
+                  inboundNotifies = inboundNotifies || [];
+                  inboundNotifies.push({
+                    messageId: m.id,
+                    chatId: m.chatId,
+                    contactId: m.contactId,
+                    contactName: c?.name || m.senderName || "",
+                    senderName: m.isGroup ? m.senderName : undefined,
+                    avatarUrl: c?.avatarUrl,
+                    unreadCount: unreadByChatId.get(m.chatId),
+                    body: m.body || "",
+                    accountId: deviceId,
+                    isGroup: m.isGroup,
+                  });
+                }
               }
             }
             if (payload.live === true) {

@@ -1,7 +1,7 @@
 import type { FolderScope } from "@/types/account";
 import type { SettingsChatFolder, SettingsShape } from "./settingsDefaults";
 import { LEAD_INBOX_FOLDER_ID } from "./settingsDefaults";
-import { normalizeLocale, translate, type TranslationKey } from "../i18n/core.ts";
+import { normalizeLocale, translate, type TranslationKey } from "../i18n/runtime.ts";
 
 type FolderSettings = Pick<SettingsShape, "chatFolders" | "chatFolderClones" | "leadInbox">;
 

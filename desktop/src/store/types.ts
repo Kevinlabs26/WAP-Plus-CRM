@@ -156,6 +156,7 @@ export interface AppState extends PersistSlice {
   hydrated: boolean;
   /** UI 主界面是否就绪（boot 完成后为 true）；未就绪时门控自动行为 */
   uiReady: boolean;
+  i18nRevision?: number;
   messagesByChatId: Record<string, Message[]>;
   unreadHoldUntilByChatId: Record<string, number>;
 

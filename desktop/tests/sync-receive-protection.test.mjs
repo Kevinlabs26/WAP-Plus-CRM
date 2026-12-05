@@ -11,31 +11,40 @@ import {DisconnectReason, getErrorCodeFromStreamError} from 'baileys';
 import {useEncryptedMultiFileAuthState} from '../baileys-bridge/encryptedAuthState.mjs';
 import {createEventSpool} from '../baileys-bridge/eventSpool.mjs';
 
-const source=readFileSync(new URL('../baileys-bridge/index.mjs',import.meta.url),'utf8');
-const transportCode=source.slice(source.indexOf('function pauseForStorage()'),source.indexOf('async function getCachedGroupMetadata'));
-const connectCode=source.slice(source.indexOf('async function connect(opts'),source.indexOf('async function connectInternal(opts'));
-const reconnectCode=source.slice(source.indexOf('function scheduleReconnect()'),source.indexOf('async function connectInternal(opts'));
-const updateStart=source.indexOf('    sock.ev.on("connection.update"');
-const updateCode=source.slice(updateStart,source.indexOf('\n  } catch (error)',updateStart));
+const source = readFileSync(new URL("../baileys-bridge/sessionTransport.mjs", import.meta.url), "utf8");
+const transportCode = source.slice(
+  source.indexOf("  function pauseForStorage()"),
+  source.indexOf("  function scheduleReconnect()")
+);
+const reconnectAndConnectCode =
+  "const RECONNECT_BACKOFF_MAX_MS = 45_000;\n" +
+  source.slice(
+    source.indexOf("  function scheduleReconnect()"),
+    source.indexOf("  async function handleConnectionUpdate(")
+  );
+const updateAndCloseCode = source.slice(
+  source.indexOf("  async function handleConnectionUpdate("),
+  source.indexOf("  async function connectInternal(")
+);
 function transport(){
  const calls=[];
  const socket={ev:{removeAllListeners(){calls.push('detach');}},ws:{close(){calls.push('close');}},async end(){calls.push('end');}};
- const context=vm.createContext({socket,authMe:{id:'fixture-account'},connectGeneration:1,reconnectTimer:undefined,connection:'connected',qrDataUrl:'',lastError:'',connectPromise:null,
-  clearTimeout,connectInternal:async()=>{calls.push('connect');}});
- vm.runInContext(transportCode+'\n'+connectCode,context);
+ const context=vm.createContext({socket,authMe:{id:'fixture-account'},connectGeneration:1,reconnectTimer:undefined,connection:'connected',qrDataUrl:'',lastError:'',connectPromise:null,disposed:false,
+  storage:{eventSpool:null},clearTimeout,notifyStatusChanged(){},connectInternal:async()=>{calls.push('connect');}});
+ vm.runInContext(transportCode+'\n'+reconnectAndConnectCode,context);
  return{context,calls};
 }
 
 test('transient connection setup failures keep retrying with bounded backoff and stop after recovery', async () => {
  const timers = new Map(), delays = []; let timerId = 0, attempts = 0;
  const context = vm.createContext({
-  eventSpool: {health: {receivingPaused: false}}, connection: 'error', reconnectAttempts: 0,
-  reconnectTimer: undefined, connectPromise: null,
+  storage: {eventSpool: {health: {receivingPaused: false}}}, connection: 'error', reconnectAttempts: 0,
+  reconnectTimer: undefined, connectPromise: null, disposed: false,
   setTimeout(callback, delay) { delays.push(delay); timers.set(++timerId, callback); return timerId; },
   clearTimeout(id) { timers.delete(id); },
   async connectInternal(opts) { assert.equal(opts.clearAuth, false); if (++attempts < 4) throw Error('temporary network failure'); },
  });
- vm.runInContext(reconnectCode, context);
+ vm.runInContext(reconnectAndConnectCode, context);
  await assert.rejects(() => context.connect({clearAuth: false}));
  for (let i = 0; i < 3; i++) {
   assert.equal(timers.size, 1);
@@ -45,8 +54,8 @@ test('transient connection setup failures keep retrying with bounded backoff and
  assert.equal(attempts, 4); assert.equal(timers.size, 0);
  assert.ok(delays[1] > delays[0] && delays[2] > delays[1]);
  context.reconnectAttempts = 100; context.scheduleReconnect(); assert.equal(delays.at(-1), 45_000);
- context.eventSpool.health.receivingPaused = true; context.scheduleReconnect(); assert.equal(timers.size, 0);
- context.eventSpool.health.receivingPaused = false; context.connection = 'logged_out';
+ context.storage.eventSpool.health.receivingPaused = true; context.scheduleReconnect(); assert.equal(timers.size, 0);
+ context.storage.eventSpool.health.receivingPaused = false; context.connection = 'logged_out';
  context.scheduleReconnect(); assert.equal(timers.size, 0);
 });
 
@@ -61,16 +70,23 @@ function simulatedConnection(user, reconnect) {
  const context = vm.createContext({
   sock, authMe: user, DisconnectReason, myGen: 1, connectGeneration: 1,
   connection: 'connected', lastError: '', qrDataUrl: '', reconnectAttempts: 0,
-  reconnectTimer: undefined, connectPromise: null,
-  eventSpool: {health: {receivingPaused: false}}, contacts: new Map(), messages: new Map(),
+  reconnectTimer: undefined, connectPromise: null, disposed: false,
+  storage: {eventSpool: {health: {receivingPaused: false}}}, contacts: new Map(), messages: new Map(),
   setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer; },
   clearTimeout(id) { timers.delete(id); },
   hasPendingPhonePairing() { return false; },
   QRCode: {toDataURL() { assert.fail('an existing session must not generate a QR code'); }},
-  syncDbg() {}, push() {}, scheduleAvatarsForActive() {}, hydrateGroupSubjects() {},
+  directory: {purgeSelfContacts() {}, hydrateGroupSubjects() {}},
+  whatsAppWebVersion: {rejected() {}},
+  logger: {warn() {}},
+  trackTimer() {},
+  syncDbg() {}, push() {}, notifyStatusChanged() {}, scheduleAvatarsForActive() {},
   connectInternal: reconnect,
  });
- vm.runInContext(reconnectCode + '\n' + updateCode, context);
+ vm.runInContext(
+   reconnectAndConnectCode + '\n' + updateAndCloseCode + '\nsock.ev.on("connection.update", (u) => handleConnectionUpdate(u, sock, myGen, [2, 3000, 1]));',
+   context
+ );
  return {context, timers, update: sock.ev.update};
 }
 
@@ -177,7 +193,7 @@ test('disk failures close the receive transport once and reconnection waits for 
  const blocked=join(dir,'0000000000000001-0000000000000001.pack.tmp');
  let spool;
  try{
-  spool=await createEventSpool(dir,key,{retryMs:100_000,onPause:()=>context.pauseForStorage()});context.eventSpool=spool;
+  spool=await createEventSpool(dir,key,{retryMs:100_000,onPause:()=>context.pauseForStorage()});context.storage.eventSpool=spool;
   mkdirSync(blocked);spool.record({seq:1,type:'messages.sync',payload:{body:'retained'}});
   await assert.rejects(()=>spool.flush());
   assert.deepEqual(calls,['detach','close','end']);assert.equal(context.socket,undefined);assert.equal(context.authMe.id,'fixture-account');
@@ -193,7 +209,7 @@ test('a history burst pauses reception at 64 MiB and recovers all accepted event
  const dir=mkdtempSync(join(tmpdir(),'wap-storage-pressure-')),key=randomBytes(32),{context,calls}=transport();
  let spool;
  try{
-  spool=await createEventSpool(dir,key,{onPause:()=>context.pauseForStorage()});context.eventSpool=spool;
+  spool=await createEventSpool(dir,key,{onPause:()=>context.pauseForStorage()});context.storage.eventSpool=spool;
   const body='x'.repeat(512*1024);let accepted=0;
   while(context.socket&&accepted<140)spool.record({seq:++accepted,type:'messages.sync',payload:{body}});
   assert.ok(spool.health.pendingBytes>=64*1024*1024&&spool.health.pendingBytes<65*1024*1024);

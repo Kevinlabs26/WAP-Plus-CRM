@@ -3,7 +3,12 @@ import { setSendGateConfigProvider } from "@/channels/sendGate";
 import { setMusePrivacyGateMessageProvider, setMusePrivacyIdentityProvider, setMusePrivacySettingsProvider } from "@/lib/museChatPrivacy";
 import { setAiPrivacyPolicyProvider } from "@/lib/aiPrivacy";
 import { setPlaybookConversationsProvider } from "@/lib/aiPlaybooks";
-import { normalizeLocale, translate } from "../i18n/core.ts";
+import {
+  getLocaleVersion,
+  normalizeLocale,
+  subscribeLocaleChanges,
+  translate,
+} from "../i18n/runtime.ts";
 import { create } from "zustand";
 import type { AppState, AppSettings, SliceContext } from "./types";
 import { calcStats } from "./calcStats";
@@ -77,6 +82,7 @@ export const useAppStore = create<AppState>((set, get) => {
     unreadHoldUntilByChatId: {},
     hydrated: false,
     uiReady: false,
+    i18nRevision: getLocaleVersion(),
 
     ...createUiSlice(ctx),
     ...createMessageActionsSlice(ctx),
@@ -137,6 +143,10 @@ setAiPrivacyPolicyProvider(() => {
     terms: settings.museBlockedTerms,
     redaction: translate(normalizeLocale(settings.uiLanguage), "aiPrivacy.redaction"),
   };
+});
+
+subscribeLocaleChanges(() => {
+  useAppStore.setState({ i18nRevision: getLocaleVersion() });
 });
 
 export { flushPersist } from "./persist";
