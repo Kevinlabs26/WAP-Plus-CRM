@@ -23,6 +23,7 @@ export interface GenerateSuggestionsResult {
   source: AiSource;
   museAccountId?: string;
   museAccountName?: string;
+  failoverFrom?: AiSource;
   decisionDetails?: AiDecisionDetails;
   outreachDecision?:
     | { action: "send" | "draft"; text: string; reason?: string; evidence?: string }

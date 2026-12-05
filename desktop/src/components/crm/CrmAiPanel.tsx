@@ -123,6 +123,7 @@ export function CrmAiPanel() {
   const [aiChatInstructionsDraft, setAiChatInstructionsDraft] = useState(() => contacts.find(item => item.id === selectedContactId)?.aiChatInstructions ?? "");
   const [loading, setLoading] = useState(false);
   const [aiSource, setAiSource] = useState<string>(settings.aiProvider);
+  const [aiFailoverFrom, setAiFailoverFrom] = useState<string>("");
   const [aiError, setAiError] = useState("");
   const [readingLanguage, setReadingLanguage] = useState("");
   const [readingTarget, setReadingTarget] = useState<string | null>(null);
@@ -271,7 +272,12 @@ export function CrmAiPanel() {
     const cached = suggestionCache.get(suggestionKey);
     visibleSuggestionExpiry.current = cached?.result?.suggestions.length ? { key: suggestionKey, expiresAt: cached.expiresAt } : null;
     useAppStore.setState({ aiSuggestions: cached?.result?.suggestions || [] });
-    if (cached?.result) setAiSource(cached.result.source);
+    if (cached?.result) {
+      setAiSource(cached.result.source);
+      setAiFailoverFrom(cached.result.failoverFrom || "");
+    } else {
+      setAiFailoverFrom("");
+    }
     setLoading(false);
     setAiError("");
   }, [suggestionKey, suggestionCache]);
@@ -319,6 +325,7 @@ export function CrmAiPanel() {
     visibleSuggestionExpiry.current = { key, expiresAt: entry.expiresAt };
     useAppStore.setState({ aiSuggestions: result.suggestions });
     setAiSource(result.source);
+    setAiFailoverFrom(result.failoverFrom || "");
   };
 
 
@@ -421,6 +428,7 @@ export function CrmAiPanel() {
       if (result.suggestions.length) visibleSuggestionExpiry.current = { key, expiresAt: suggestionCache.get(key)?.expiresAt || Date.now() + SUGGESTION_MAX_AGE_MS };
       useAppStore.setState({ aiSuggestions: result.suggestions });
       setAiSource(result.source);
+      setAiFailoverFrom(result.failoverFrom || "");
       setAiError(result.error || "");
       pushToast(
         result.fallback ? result.error || "API \u4e0d\u53ef\u7528" : "\u5df2\u751f\u6210\u56de\u590d\u5efa\u8bae",
@@ -951,11 +959,23 @@ export function CrmAiPanel() {
             {aiSuggestions.length>0&&<>
               <div className="my-1.5 flex items-center justify-between gap-2">
                 <AiSuggestionReadingControl language={readingLanguage} targetLanguage={readingTarget||resolveMyLang(settings)} onChange={language=>{if(language)setReadingTarget(language);setReadingLanguage(language);}} />
+                {aiFailoverFrom&&<span role="status" className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-400">{t("crmPanel.failoverNotice",{from:aiFailoverFrom,to:aiSource})}</span>}
                 {aiSource==="mock"&&<span className="text-[10px] text-amber-500">{t("crmPanel.exampleReply")}</span>}
               </div>
               {aiSuggestions.slice(0,1).map(suggestion=><AiSuggestionCard
                 key={JSON.stringify([selectedChatId,aiAccountId,suggestionKey,suggestion.text])}
                 text={suggestion.text} contextKey={suggestionKey} settings={settings} language={readingLanguage}
+                  onRefine={aiReady && settings.aiProvider !== "mock" ? async (style, currentText, signal) => {
+                    const refined = await generateSuggestions(contact, thread, settings, {
+                      accountId: aiAccountId, chatId: selectedChatId || undefined, count: 1, rewrite: { draft: currentText, style }, signal,
+                    });
+                    if (refined.fallback || !refined.suggestions[0]?.text?.trim()) {
+                      return { text: "", error: refined.error || t("crmPanel.refineFailed") };
+                    }
+                    setAiSource(refined.source);
+                    setAiFailoverFrom(refined.failoverFrom || "");
+                    return { text: refined.suggestions[0].text.trim() };
+                  } : undefined}
                   onInsert={(mode,editedText=suggestion.text) => {
                     const current = useAppStore.getState();
                     const currentContact = current.contacts.find(item => item.id === current.selectedContactId);

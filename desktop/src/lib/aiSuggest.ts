@@ -6,7 +6,7 @@ import { resolveAiReplyProfile } from "./aiPromptScope.ts";
 import { resolveAiReplyConstraints, getAiOutputConstraintError } from "./aiReplyConstraints.ts";
 import { isRetryableMuseError } from "./aiReliabilityPolicy.ts";
 import { resolveMuseFallbackSettings } from "./aiFailover.ts";
-import { VERIFIED_FIRST_CONTACT } from "./aiSuggestPrompts.ts";
+import { VERIFIED_FIRST_CONTACT, type SuggestionRewriteRequest, type SuggestionRewriteStyle } from "./aiSuggestPrompts.ts";
 import {
   type SuggestResult,
   type AiSource,
@@ -26,7 +26,7 @@ import { geminiSuggest, geminiSuggestRaw } from "./aiGeminiSuggest.ts";
 import { ollamaSuggest, ollamaSuggestRaw } from "./aiOllamaSuggest.ts";
 import { runMuseSuggest } from "./aiMuseSuggest.ts";
 
-export type { SuggestResult, AiSource, GenerateSuggestionsResult };
+export type { SuggestResult, AiSource, GenerateSuggestionsResult, SuggestionRewriteRequest, SuggestionRewriteStyle };
 export { hasRealAiKey, resolveAiSystemPrompt, getSuggestionContextKey };
 
 export type GenerateSuggestionsOptions = {
@@ -37,6 +37,7 @@ export type GenerateSuggestionsOptions = {
   replyTo?: Message;
   signal?: AbortSignal;
   outreach?: string;
+  rewrite?: SuggestionRewriteRequest;
   outreachDecision?: boolean;
   groupReplyDecision?: boolean;
   firstContactVerified?: boolean;
@@ -87,7 +88,23 @@ export async function generateSuggestions(
     if (!resolved) return null;
     const fallbackProfile = resolveAiReplyProfile(resolved.settings, routedAccountId, routedChatId, undefined, contact?.aiChatInstructions);
     if (fallbackProfile.error || fallbackProfile.readMuseFiles) return null;
-    return generateSuggestions(contact, recent, resolved.settings, { ...opts, beforeSubmit: onceBeforeSubmit }, false);
+    const fallbackResult = await generateSuggestions(
+      contact,
+      recent,
+      resolved.settings,
+      { ...opts, beforeSubmit: onceBeforeSubmit },
+      false
+    );
+    if (fallbackResult.fallback) return fallbackResult;
+    return {
+      ...fallbackResult,
+      failoverFrom: "muse",
+      decisionDetails: {
+        ...fallbackResult.decisionDetails,
+        failoverFrom: "muse",
+        resolvedProvider: fallbackResult.source,
+      },
+    };
   };
   const primaryFallback = async (primaryId: string) => {
     if (opts?.signal?.aborted || !primaryId || primaryId !== settings.aiPlaybookMuseAccountId) return;
@@ -204,7 +221,7 @@ export async function generateSuggestions(
       if (opts?.outreachDecision) {
         return finalizeNonMuseOutreachDecision(await ollamaSuggestRaw(settings.ollamaUrl, contact, sorted, effectiveSettings, opts.auto, opts.replyTo, opts.signal, outreachTask, opts.count, true), "ollama", "Ollama", contact, sorted, verifiedFirstContact, decisionDetails, finish);
       }
-      return finish(await ollamaSuggest(settings.ollamaUrl, contact, sorted, effectiveSettings, opts?.auto, opts?.replyTo, opts?.signal, opts?.outreach, opts?.count), "ollama");
+      return finish(await ollamaSuggest(settings.ollamaUrl, contact, sorted, effectiveSettings, opts?.auto, opts?.replyTo, opts?.signal, opts?.outreach, opts?.count, opts?.rewrite), "ollama");
     }
     if (provider === "gemini" || provider === "vertex") {
       if (opts?.groupReplyDecision) {
@@ -216,7 +233,7 @@ export async function generateSuggestions(
       return finish(await geminiSuggest(
         contact, sorted, effectiveSettings, opts?.auto, opts?.replyTo, opts?.signal,
         opts?.onProgress ? (result) => opts.onProgress!(finish(result.suggestions, provider)) : undefined,
-        opts?.outreach, opts?.count
+        opts?.outreach, opts?.count, true, opts?.rewrite
       ), provider);
     }
     const config = getOpenAiCompatibleConfig(settings);
@@ -231,7 +248,7 @@ export async function generateSuggestions(
         }
         return finish(await openAiCompatibleSuggest({
           baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model, contact, messages: sorted, toneLabel: cfg.label, settings: effectiveSettings,
-          auto: opts?.auto, count: opts?.count, replyTo: opts?.replyTo, signal, outreach: opts?.outreach,
+          auto: opts?.auto, count: opts?.rewrite ? 1 : opts?.count, replyTo: opts?.replyTo, signal, outreach: opts?.outreach, rewrite: opts?.rewrite,
           onProgress: opts?.onProgress ? (items) => opts.onProgress!(finish(items, provider as AiSource)) : undefined,
         }), provider as AiSource);
       }, opts?.signal);

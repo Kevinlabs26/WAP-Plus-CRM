@@ -11,6 +11,7 @@ import {
   SINGLE_REPLY_TOKENS,
   MULTI_REPLY_TOKENS,
   type ReplyContextOptions,
+  type SuggestionRewriteRequest,
   buildSystemPrompt,
   buildUserContext,
 } from "./aiSuggestPrompts.ts";
@@ -41,12 +42,12 @@ async function requestOllamaReply(
   },
   observe: (data: unknown) => void
 ): Promise<string> {
-  const { auto, replyTo, outreach, count, outreachDecision, groupReplyDecision, format, outputTokens } = request;
+  const { auto, replyTo, outreach, count, outreachDecision, groupReplyDecision, rewrite, format, outputTokens } = request;
   const local = isLocalAiEndpoint(base);
   const conciseReply = local && format !== "json" && !outreach;
   const system = buildSystemPrompt(contact, settings, auto, replyTo, count, true, outreachDecision, groupReplyDecision, conciseReply);
   const context = buildUserContext(contact, messages, auto, replyTo, buildAiTimeContext(contact, settings || {}), {
-    count, outreach, outreachDecision, groupReplyDecision, compact: settings?.aiContextMode === "compact", conciseReply,
+    count, outreach, outreachDecision, groupReplyDecision, rewrite, compact: settings?.aiContextMode === "compact", conciseReply,
   });
   let { prefix, history } = context;
   const latestId = history.at(-1)?.id;
@@ -194,13 +195,15 @@ export async function ollamaSuggest(
   replyTo?: Message,
   signal?: AbortSignal,
   outreach?: string,
-  count?: 1 | 3
+  count?: 1 | 3,
+  rewrite?: SuggestionRewriteRequest
 ): Promise<SuggestResult[]> {
-  const maxSuggestions = auto || replyTo ? 1 : count ?? 3;
+  const effectiveCount = rewrite ? 1 : count;
+  const maxSuggestions = auto || replyTo || rewrite ? 1 : effectiveCount ?? 3;
   const model = settings?.aiModel.trim() || "llama3.2";
   return trackAiRequest({ provider: "ollama", model, endpoint: base, feature: outreach ? "outreach" : auto ? "autoReply" : "suggestion" }, async (observe) => {
     const content = await requestOllamaReply(base, model, contact, messages, settings, {
-      auto, replyTo, signal, outreach, count, format: suggestionsJsonSchema(maxSuggestions),
+      auto, replyTo, signal, outreach, count: effectiveCount, rewrite, format: suggestionsJsonSchema(maxSuggestions),
       outputTokens: maxSuggestions === 1 ? SINGLE_REPLY_TOKENS : MULTI_REPLY_TOKENS,
     }, observe);
     // Support Ollama responses that wrap the suggestion array in a top-level object.

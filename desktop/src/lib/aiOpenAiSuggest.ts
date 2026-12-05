@@ -10,6 +10,7 @@ import { buildAiTimeContext } from "./aiTimeContext.ts";
 import {
   SINGLE_REPLY_TOKENS,
   MULTI_REPLY_TOKENS,
+  type SuggestionRewriteRequest,
   buildSystemPrompt,
   buildUserPrompt,
 } from "./aiSuggestPrompts.ts";
@@ -190,6 +191,7 @@ export async function openAiCompatibleSuggest(opts: {
   signal?: AbortSignal;
   onProgress?: (suggestions: SuggestResult[]) => void;
   outreach?: string;
+  rewrite?: SuggestionRewriteRequest;
   allowVision?: boolean;
 }): Promise<SuggestResult[]> {
   const allowVision = opts.allowVision ?? true;
@@ -199,13 +201,13 @@ export async function openAiCompatibleSuggest(opts: {
     : [];
   const url = `${opts.baseUrl.replace(/\/$/, "")}/chat/completions`;
   const groq = provider === "groq";
-  const maxSuggestions = opts.auto || opts.replyTo ? 1 : opts.count || 3;
+  const maxSuggestions = opts.auto || opts.replyTo || opts.rewrite ? 1 : opts.count || 3;
 
   return trackAiRequest(
     { provider, model: opts.model, endpoint: opts.baseUrl, feature: opts.outreach ? "outreach" : opts.auto ? "autoReply" : "suggestion" },
     async (observe) => {
       const userText = buildUserPrompt(opts.contact, opts.messages, opts.auto, opts.replyTo, buildAiTimeContext(opts.contact, opts.settings || {}), {
-        count: opts.count, outreach: opts.outreach, compact: opts.settings?.aiContextMode === "compact",
+        count: opts.count, outreach: opts.outreach, rewrite: opts.rewrite, compact: opts.settings?.aiContextMode === "compact",
       });
       const res = await fetch(url, {
         method: "POST",

@@ -9,7 +9,7 @@ import { buildAiTimeContext } from "./aiTimeContext.ts";
 import { createMuseChatRedactor, museChatMessages } from "./museChatPrivacy.ts";
 import { sheetConnections } from "./googleSheets.ts";
 import { museSidebarData } from "./museSidebarData.ts";
-import { VERIFIED_FIRST_CONTACT, buildSystemPrompt, buildUserContext } from "./aiSuggestPrompts.ts";
+import { VERIFIED_FIRST_CONTACT, type SuggestionRewriteRequest, buildSystemPrompt, buildUserContext } from "./aiSuggestPrompts.ts";
 import {
   type AiSource,
   type SuggestResult,
@@ -49,6 +49,7 @@ export type MuseSuggestParams = {
     replyTo?: Message;
     signal?: AbortSignal;
     outreach?: string;
+    rewrite?: SuggestionRewriteRequest;
     outreachDecision?: boolean;
     groupReplyDecision?: boolean;
     allowSidebarData?: boolean;
@@ -74,7 +75,8 @@ export async function runMuseSuggest(params: MuseSuggestParams): Promise<Generat
         throw Error("选中的消息不属于当前会话，未发送给 Muse");
       }
       const redact = createMuseChatRedactor([contact || {}, ...(settings.waAccounts || [])], thread);
-      const system = buildSystemPrompt(undefined, effectiveSettings, opts?.auto, opts?.replyTo, opts?.count, false, opts?.outreachDecision, opts?.groupReplyDecision);
+      const effectiveCount = opts?.rewrite ? 1 : opts?.count;
+      const system = buildSystemPrompt(undefined, effectiveSettings, opts?.auto, opts?.replyTo, effectiveCount, false, opts?.outreachDecision, opts?.groupReplyDecision);
       const privateMessage = (message: Message): Message => ({
         ...message,
         body: message.contactCard ? "[shared contact omitted]" : redact(message.body),
@@ -88,7 +90,7 @@ export async function runMuseSuggest(params: MuseSuggestParams): Promise<Generat
         opts?.auto,
         opts?.replyTo ? privateMessage(opts.replyTo) : undefined,
         buildAiTimeContext(contact, effectiveSettings),
-        { count: opts?.count, outreach: outreachTask, outreachDecision: opts?.outreachDecision, groupReplyDecision: opts?.groupReplyDecision, compact: settings.aiContextMode === "compact", minimal: true }
+        { count: effectiveCount, outreach: outreachTask, rewrite: opts?.rewrite, outreachDecision: opts?.outreachDecision, groupReplyDecision: opts?.groupReplyDecision, compact: settings.aiContextMode === "compact", minimal: true }
       );
       const museTools = profile.readMuseFiles
         ? "You may use Muse workspace file tools only to read the exact user-selected Playbook paths listed in the current profile. If the same revision was already read and is still available in this same Muse account and customer conversation, reuse it without reopening or repeating its contents. Read again only for a changed revision or a new conversation thread; never reuse across accounts or customers. Do not read any other workspace files. Do not browse external sites, contact anyone, or execute commands."
@@ -190,6 +192,6 @@ export async function runMuseSuggest(params: MuseSuggestParams): Promise<Generat
       ? result
       : { ...result, museAccountId, museAccountName, groupReplyDecision: decision, decisionDetails: { ...decisionDetails, reason: decision.reason || "模型判断群聊中有值得回复的内容" } };
   }
-  const result = finish(parseSuggestionsJson(raw.raw, "Muse", opts?.auto || opts?.replyTo || opts?.count === 1 ? 1 : 3), "muse");
+  const result = finish(parseSuggestionsJson(raw.raw, "Muse", opts?.auto || opts?.replyTo || opts?.rewrite || opts?.count === 1 ? 1 : 3), "muse");
   return result.fallback ? result : { ...result, museAccountId, museAccountName };
 }
