@@ -8,7 +8,6 @@ edition = "2021"
 [lib]
 name = "wap_plus_crm_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
-test = false
 
 [[bin]]
 name = "wap-plus-crm"

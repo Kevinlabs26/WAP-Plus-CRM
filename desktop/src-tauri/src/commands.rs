@@ -73,7 +73,7 @@ fn notification_avatar(app: &AppHandle, bytes: &[u8]) -> Result<Option<PathBuf>,
 }
 
 /** Windows 自适应通知：品牌身份、会话头像、未读汇总与打开按钮。 */
-#[tauri::command]
+#[tauri::command(async)]
 pub fn show_windows_branded_notification(
     app: AppHandle,
     title: String,

@@ -2174,7 +2174,7 @@ pub fn clear_all(conn: &Connection) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     tx.execute_batch(
-        "DELETE FROM phones; DELETE FROM contacts; DELETE FROM chats; DELETE FROM messages; DELETE FROM blocked_chat_remaps; DELETE FROM follow_ups; DELETE FROM activities; DELETE FROM settings; DELETE FROM meta WHERE key = 'last_saved_at';",
+        "DELETE FROM phones; DELETE FROM contacts; DELETE FROM chats; DELETE FROM messages; DELETE FROM blocked_chat_remaps; DELETE FROM follow_ups; DELETE FROM activities; DELETE FROM settings; DELETE FROM meta WHERE key = 'last_saved_at' OR key LIKE 'baileys.cursor.%';",
     ).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
 }

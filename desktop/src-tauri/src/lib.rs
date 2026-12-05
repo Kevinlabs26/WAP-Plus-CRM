@@ -3,6 +3,10 @@ mod app_lock;
 mod app_instance;
 mod atomic_file;
 mod baileys;
+mod baileys_auth_paths;
+mod baileys_commands;
+mod baileys_pool_client;
+mod baileys_stream;
 mod bridge;
 #[cfg(windows)]
 mod clipboard;
@@ -104,6 +108,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(BridgeState::default())
         .manage(BaileysState::default())
+        .manage(baileys_stream::BaileysStreamState::default())
         .manage(google_sheets::GoogleState::default())
         .manage(clone_calls::CloneCallsState::default())
         .manage(muse_web::MuseWebState::default())
@@ -207,11 +212,16 @@ pub fn run() {
             muse_web::muse_web_generate,
             muse_web::muse_web_collect_media,
             muse_web::muse_web_cancel,
-            baileys::baileys_runtime,
-            baileys::baileys_stop_account,
-            baileys::baileys_reset_account,
-            baileys::baileys_stop_all,
-            baileys::baileys_cancel_update,
+            baileys_commands::baileys_runtime,
+            baileys_commands::baileys_stop_account,
+            baileys_commands::baileys_reset_account,
+            baileys_commands::baileys_stop_all,
+            baileys_commands::baileys_cancel_update,
+            baileys_commands::baileys_pool_health,
+            baileys_stream::commands::baileys_stream_configure,
+            baileys_stream::commands::baileys_stream_ack,
+            baileys_stream::commands::baileys_stream_refresh,
+            baileys_stream::commands::baileys_stream_reset_cursor,
             commands::list_adb_devices,
             commands::adb_forward,
             commands::adb_install_bridge,
