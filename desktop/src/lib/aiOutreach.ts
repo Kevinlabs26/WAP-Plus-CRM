@@ -4,7 +4,7 @@ import { generateSuggestions, hasRealAiKey } from "./aiSuggest";
 import { hashAiReplyContext } from "./aiReplyContext";
 import { outreachCandidate, inspectOutreachCandidate, outreachContextKey, currentOutreachContext, isOutreachOptOut, outreachFolderChatIds, unresolvedOutreachRecipients, type OutreachReason } from "./aiOutreachContext";
 import { getAutoReplyOutputBlockReason } from "./aiSafety";
-import type { AiOutreachRun } from "./aiOutreachRules";
+import type { AiOutreachRule, AiOutreachRun } from "./aiOutreachRules";
 import { normalizeOutreachRule, outreachGoal, isImmediateOutreach, outreachRunClock, nextOutreachWindow, isPendingOutreachRun, outreachRunExpired, OUTREACH_IMMEDIATE_WINDOW_MS } from "./aiOutreachRules";
 import type { Message } from "@/types/crm";
 import { retainMessageChats } from "@/store/messageMemory";
@@ -14,6 +14,12 @@ import { extendScheduledFirstContactAssignments, firstContactHistory } from "./a
 import { translateCurrent } from "@/i18n";
 import { isAppLockActive } from "./appLockRuntime";
 import { alternateSendAccounts } from "./alternateSendAccounts";
+import {
+  isPreSubmissionOutreachRetryable,
+  OUTREACH_MAX_TRANSIENT_RETRIES,
+  OUTREACH_RETRY_BASE_MS,
+  resolveOutreachTickBatchLimit,
+} from "./aiReliabilityPolicy";
 
 type RoundCheck={at?:number;day:string;blocked:ReadonlyMap<string,OutreachReason>};
 type SchedulerStatus={at:number;phase:"idle"|"checking"|"history"|"generating"|"waiting"|"error";error:string;folderId?:string;checks:ReadonlyMap<string,RoundCheck>};
@@ -45,7 +51,49 @@ function finishOutreachCheck(){
 }
 let controller: AbortController|undefined;
 const approvals=new Set<string>();
-export function stopAiOutreach(){controller?.abort();retainMessageChats("ai-outreach",[]);}
+const outreachTransientRetries = new Map<string, { attempts: number; nextRetryAt: number }>();
+
+function countReadyMuseOutreachAccounts(settings: ReturnType<typeof useAppStore.getState>["settings"]): number {
+  if (settings.aiProvider !== "muse") return 1;
+  if (settings.aiOutreachMuseAccountId) return 1;
+  const confirmed = Object.entries(settings.musePrivacyByAccountId || {})
+    .filter(([, value]) => Boolean(value?.trainingDisabledConfirmedAt))
+    .map(([accountId]) => accountId);
+  const allowed = settings.museAutoReplyAccountIds;
+  const eligible = Array.isArray(allowed) ? confirmed.filter(id => allowed.includes(id)) : confirmed;
+  return Math.max(1, eligible.length);
+}
+
+async function maybeScheduleMuseOutreachRetry(
+  run: AiOutreachRun,
+  settings: ReturnType<typeof useAppStore.getState>["settings"],
+  errorMessage: string,
+  submissionUncertain: boolean,
+  rule: AiOutreachRule | undefined
+): Promise<boolean> {
+  if (!isPreSubmissionOutreachRetryable(settings.aiProvider, errorMessage, submissionUncertain) || outreachRunExpired(run, rule)) {
+    outreachTransientRetries.delete(run.id);
+    return false;
+  }
+  const previous = outreachTransientRetries.get(run.id)?.attempts || 0;
+  if (previous >= OUTREACH_MAX_TRANSIENT_RETRIES) {
+    outreachTransientRetries.delete(run.id);
+    return false;
+  }
+  const attempts = previous + 1;
+  outreachTransientRetries.set(run.id, {
+    attempts,
+    nextRetryAt: Date.now() + OUTREACH_RETRY_BASE_MS * attempts,
+  });
+  await saveRun({
+    ...run,
+    status: "waiting",
+    error: `Muse 连接波动，稍后自动重试（第 ${attempts}/${OUTREACH_MAX_TRANSIENT_RETRIES} 次）：${errorMessage}`.slice(0, 500),
+  });
+  return true;
+}
+
+export function stopAiOutreach(){outreachTransientRetries.clear();controller?.abort();retainMessageChats("ai-outreach",[]);}
 const sentStatuses=["sent","server","delivered","read","played"];
 const OUTREACH_ARCHIVE_AGE_MS = 7 * 24 * 3600_000;
 export const outreachFolderDismissal=(id:string)=>`outreach-folder:${id}`;
@@ -62,6 +110,7 @@ export async function cancelOutreachRounds(folderIds:readonly string[]){
     if(message&&sentStatuses.includes(message.deliveryStatus||""))return {...run,status:"sent" as const,at:message.sentAt};
     if(message&&!message.deliveryUncertain&&["queued","failed"].includes(message.deliveryStatus||""))stopMessages.push(message);
     if(run.status==="generating"&&scheduler.folderId===run.folderId)abort=true;
+    outreachTransientRetries.delete(run.id);
     return {...run,status:"cancelled" as const,error:translateCurrent("aiOutreach.stopped")};
   });
   state.updateSettings({
@@ -81,6 +130,7 @@ export async function cancelOutreachRounds(folderIds:readonly string[]){
   await flushPersist(useAppStore.getState);
 }
 export async function stopOutreachTask(id:string,hide=false){
+  outreachTransientRetries.delete(id);
   const state=useAppStore.getState(),run=state.settings.aiOutreachRuns.find(item=>item.id===id);
   if(!run)return;
   const message=run.messageId?state.messages.find(item=>item.id===run.messageId):undefined;
@@ -284,9 +334,15 @@ export async function tickAiOutreach(now=Date.now(),force=false) {
     const previous=runs.reduce<AiOutreachRun|undefined>((latest,run)=>
       run.status!=="waiting" && !!run.text && (!latest || run.at>=latest.at) ? run : latest,undefined);
     const waiting=alternateSendAccounts(runs.filter(run=>run.status==="waiting"),run=>run.accountId,previous?.accountId);
+    const batchLimit = resolveOutreachTickBatchLimit(
+      state.settings.aiProvider,
+      countReadyMuseOutreachAccounts(state.settings)
+    );
+    const nowTick = Date.now();
     let generated=0;
     for(const run of waiting){
       if(isDataRestoreActive()||getDataRestoreGeneration()!==epoch)return;
+      if((outreachTransientRetries.get(run.id)?.nextRetryAt || 0) > nowTick)continue;
       if(useAppStore.getState().settings.aiOutreachRuns.find(item=>item.id===run.id)?.status!=="waiting")continue;
       const check=inspectOutreachCandidate(useAppStore.getState(),run.folderId,run.chatId,Date.now(),run.id);
       if(!check.candidate){
@@ -296,7 +352,7 @@ export async function tickAiOutreach(now=Date.now(),force=false) {
       }
       await generateOutreach(run.folderId,run.chatId,run.id);
       generated += 1;
-      if (generated >= 2) break; // Keep Muse serial, but do not leave the whole batch waiting for another tick.
+      if (generated >= batchLimit) break;
     }
   } catch(error) {
     publishScheduler({at:Date.now(),phase:"error",error:String(error).slice(0,500)});
@@ -370,6 +426,7 @@ async function generateOutreach(folderId:string,chatId:string,id:string, reportB
     if(isDataRestoreActive()||getDataRestoreGeneration()!==epoch||useAppStore.getState().settings.aiOutreachRuns.find(item=>item.id===id)?.status!=="generating")return false;
     run={...run,decisionDetails:result.decisionDetails};
     if (result.submissionUncertain) {
+      outreachTransientRetries.delete(id);
       await saveRun({...run,status:"failed",error:result.error});
       return false;
     }
@@ -379,16 +436,26 @@ async function generateOutreach(folderId:string,chatId:string,id:string, reportB
     const fresh=useAppStore.getState();
     if(controller.signal.aborted||fresh.settings.aiTaskDismissedIds?.includes(`outreach:${id}`)||fresh.settings.aiOutreachRuns.find(item=>item.id===id)?.status!=="generating")return false;
     if(outreachContextKey(fresh,folderId,chatId,id)!==key){
+      outreachTransientRetries.delete(id);
       await saveRun({...run,status:"cancelled",error:"生成期间上下文或规则发生变化"});
       return false;
     }
     if(result.outreachDecision?.action==="skip"){
+      outreachTransientRetries.delete(id);
       await saveRun({...run,status:"skipped",skipReason:result.outreachDecision.reason});
       return true;
     }
     const text=result.suggestions[0]?.text?.trim();
     const block=text&&getAutoReplyOutputBlockReason(text);
-    if(result.fallback||result.source==="mock"||!text||block||useDecision&&!result.outreachDecision){await saveRun({...run,status:"failed",error:result.error||block||"AI 没有返回有效内容"});return false;}
+    if(result.fallback||result.source==="mock"||!text||block||useDecision&&!result.outreachDecision){
+      const errorMessage = result.error || block || "AI 没有返回有效内容";
+      const retried = await maybeScheduleMuseOutreachRetry(run, currentSettings, errorMessage, false, candidate.rule);
+      if (!retried) {
+        outreachTransientRetries.delete(id);
+        await saveRun({...run,status:"failed",error:errorMessage});
+      }
+      return false;
+    }
     const hash=await hashAiReplyContext(key);
     if(isDataRestoreActive()||getDataRestoreGeneration()!==epoch)return false;
     if(await expireIfNeeded()||await parkIfPaused())return false;
@@ -397,6 +464,7 @@ async function generateOutreach(folderId:string,chatId:string,id:string, reportB
     const decisionDetails = {...result.decisionDetails,
       reason:candidate.reviewOnly ? translateCurrent("outreachReason.historyReview") : result.decisionDetails?.reason || "缺少可核对的联系依据，需要人工确认"};
     run={...run,status:"draft",text,contextHash:hash,autoEvidence,decisionDetails};
+    outreachTransientRetries.delete(id);
     await saveRun(run);
     if(candidate.rule.mode==="auto" && autoEvidence)await queueOutreachDraft(id,false);
     return true;
@@ -404,13 +472,24 @@ async function generateOutreach(folderId:string,chatId:string,id:string, reportB
     if(!isDataRestoreActive()&&getDataRestoreGeneration()===epoch){
       if(await parkIfPaused())return false;
       const latest=useAppStore.getState().settings.aiOutreachRuns.find(item=>item.id===id);
-      if(latest?.status==="generating")await saveRun({...run,...latest,status:"failed",error:String(error)});
+      if(latest?.status==="generating"){
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        const uncertain = !!(error && typeof error === "object" && "museSubmissionUncertain" in error && (error as { museSubmissionUncertain?: boolean }).museSubmissionUncertain === true);
+        const freshState = useAppStore.getState();
+        const currentRule = freshState.settings.chatFolders.find(folder=>folder.id===folderId)?.aiOutreach;
+        const retried = await maybeScheduleMuseOutreachRetry(run, freshState.settings, errorMessage, uncertain, currentRule);
+        if (!retried) {
+          outreachTransientRetries.delete(id);
+          await saveRun({...run,...latest,status:"failed",error:errorMessage});
+        }
+      }
     }
     return false;
   }
   finally{controller=undefined;}
 }
 export async function retryAiOutreach(id:string){
+  outreachTransientRetries.delete(id);
   const state=useAppStore.getState(),run=state.settings.aiOutreachRuns.find(item=>item.id===id);
   if(state.settings.aiTaskDismissedIds?.includes(`outreach:${id}`))return false;
   if(running||isDataRestoreActive()||!state.hydrated||!state.uiReady||!run||run.archived||!["failed","cancelled","draft"].includes(run.status))return false;

@@ -30,6 +30,7 @@ import {
 import { applyOrderAutomation } from "./orderAutomation";
 import { applyFollowUpAutomation } from "./followUpAutomation";
 import { isEligibleForInboundNotification } from "./inboundNotifyPolicy";
+import { isEligibleForInboundAutoReply } from "@/lib/aiReliabilityPolicy";
 import type { Message } from "@/types/crm";
 import {
   backfillChatPreviewFromMessages,
@@ -528,9 +529,17 @@ export function createIngestSlice({
             nextSelectedContactId = contactBag.nextSelectedContactId;
             // 本批新增入站消息（applyMessagesSync 内部增量收集，免全量重扫）
             const addedInbound = syncRes.addedInbound;
-            if (payload.live === true && addedInbound.length) {
-              liveInboundForAuto = liveInboundForAuto || [];
-              liveInboundForAuto.push(...addedInbound);
+            if (addedInbound.length) {
+              const isLivePayload = payload.live === true;
+              const autoNowMs = Date.now();
+              const payloadSource = typeof payload.source === "string" ? payload.source : undefined;
+              const autoInbound = addedInbound.filter((msg) =>
+                isEligibleForInboundAutoReply(msg, isLivePayload, autoNowMs, payloadSource)
+              );
+              if (autoInbound.length) {
+                liveInboundForAuto = liveInboundForAuto || [];
+                liveInboundForAuto.push(...autoInbound);
+              }
             }
             // Collect newly added inbound messages for desktop notifications outside set().
             if (addedInbound.length) {

@@ -25,6 +25,7 @@ import {
   isNonMuseOutreachEvidenceGrounded,
   tryParseStructuredOutreachDecision,
 } from "./outreachDecisionHelpers.ts";
+import { isRetryableMuseError } from "./aiReliabilityPolicy.ts";
 
 export interface SuggestResult {
   id: string;
@@ -577,7 +578,7 @@ export async function generateSuggestions(
     const museSubmissionUncertain = provider === "muse" &&
       ((e instanceof Error && "museSubmissionUncertain" in e && e.museSubmissionUncertain === true) || /未重复提交|未重复发送|未重复生成|发送结果不明/.test(msg));
     const retryable = !museSubmissionUncertain && !permanent && (/\b(?:408|429|5\d\d)\b|fetch|network|timeout|timed out|网络|超时|空响应/i.test(msg) ||
-      provider === "muse" && (e instanceof SyntaxError || /登录|连接|排队|稍后|暂时|超时|未返回|没有返回|网页已关闭|网页响应格式无效|桌面通信中断|额度|配额|quota|busy|无法打开|无法读取|未就绪|尚未结束|输入框不可用|页面已切换或刷新|发送按钮尚未就绪/i.test(msg)));
+      provider === "muse" && isRetryableMuseError(e, msg, museSubmissionUncertain));
     return {
       suggestions: [],
       source: "mock",

@@ -23,6 +23,7 @@ import {
 import { isWaAccountConnected } from "@/lib/accountConnection";
 import { abortable } from "./abortable";
 import { setAutoReplyRuntime, useAutoReplyRuntime, type AutoReplyPhase } from "./autoReplyRuntime";
+import { canContinueAutoReplyRetry, maxAutoReplyWaitMs, MUSE_AUTO_REPLY_MAX_RETRIES } from "./aiReliabilityPolicy";
 import type { SettingsShape } from "@/store/settingsDefaults";
 
 type AutoFollowUpSettings = Parameters<typeof canSendAutoReply>[0] & Pick<SettingsShape,
@@ -283,10 +284,13 @@ export async function autoReplyInbound(m: Message): Promise<void> {
       if(useAppStore.getState().settings.aiAutoReplyPaused){holdPausedReply(next);break;}
       const queueState = useAppStore.getState(); const settings = queueState.settings;
       const recovery = retries.get(m.chatId);
-      if (settings.aiProvider !== "muse" && recovery?.id === next.id && Date.now() - recovery.startedAt >= 5 * 60_000) {
+      if (recovery?.id === next.id && Date.now() - recovery.startedAt >= maxAutoReplyWaitMs(settings.aiProvider)) {
         retries.delete(m.chatId);
-        if (next.contactId) logAutoDecision(next.contactId, "自动回复：需要人工处理", "等待超过 5 分钟，停止恢复旧消息");
-        setAutoReplyRuntime(m.chatId, { phase: "human", inboundId: next.id, accountId: next.accountId, reason: "等待超过 5 分钟" }, next.id);
+        const timeoutReason = settings.aiProvider === "muse"
+          ? "Muse 恢复超时，请人工检查登录或额度"
+          : "等待超过 5 分钟";
+        if (next.contactId) logAutoDecision(next.contactId, "自动回复：需要人工处理", `${timeoutReason}，停止恢复旧消息`);
+        setAutoReplyRuntime(m.chatId, { phase: "human", inboundId: next.id, accountId: next.accountId, reason: timeoutReason }, next.id);
         continue;
       }
       const wait = (lastReplyAt.get(m.chatId) || 0) +
@@ -311,18 +315,18 @@ export async function autoReplyInbound(m: Message): Promise<void> {
       if (retry && !controller.signal.aborted && !pendingByChat.has(m.chatId)) {
         const previous = retries.get(m.chatId);
         const attempt = previous?.id === next.id ? previous : { id: next.id, attempts: 0, startedAt: Date.now() };
-        const museRecovery = useAppStore.getState().settings.aiProvider === "muse";
-        // shortcut: non-Muse recovery stays memory-only and expires after five minutes; no delivery is replayed.
-        if (museRecovery || attempt.attempts < 3 && Date.now() - attempt.startedAt < 5 * 60_000) {
+        const activeProvider = useAppStore.getState().settings.aiProvider;
+        const museRecovery = activeProvider === "muse";
+        if (canContinueAutoReplyRetry(activeProvider, attempt.attempts, Date.now() - attempt.startedAt)) {
           const delay = Math.min(10_000 * 2 ** attempt.attempts, 5 * 60_000);
-          attempt.attempts = Math.min(attempt.attempts + 1, 5);
+          attempt.attempts += 1;
           retries.set(m.chatId, attempt);
           cooldownTimers.set(m.chatId, setTimeout(() => autoReplyInbound(next), delay));
           setAutoReplyRuntime(m.chatId, { phase: "retry", inboundId: next.id, accountId: next.accountId, retryAt: Date.now() + delay,
             reason: useAutoReplyRuntime.getState().byChat[m.chatId]?.reason }, next.id);
           if (next.contactId && (!museRecovery || !previous)) logAutoDecision(next.contactId,
             museRecovery ? "自动回复：等待 Muse 自动恢复" : "自动回复：等待重试",
-            `${useAutoReplyRuntime.getState().byChat[m.chatId]?.reason || "服务暂时不可用"}；${museRecovery ? "将持续自动重试，间隔最长 5 分钟" : `${Math.ceil(delay / 1000)} 秒后重新检查，最多重试 3 次`}`);
+            `${useAutoReplyRuntime.getState().byChat[m.chatId]?.reason || "服务暂时不可用"}；${museRecovery ? `将自动重试，最多 ${MUSE_AUTO_REPLY_MAX_RETRIES} 次（20 分钟内）` : `${Math.ceil(delay / 1000)} 秒后重新检查，最多重试 3 次`}`);
           break;
         }
         if (next.contactId) logAutoDecision(next.contactId, "自动回复：需要人工处理", "重试次数或等待时间已达上限");
@@ -516,13 +520,19 @@ async function autoReplyInboundOnce(m: Message, signal: AbortSignal): Promise<"r
   const contextKey = getSuggestionContextKey(contact, conversation, settings, accountId, { auto: true, groupReplyDecision: isGroup });
   if (isManualSuggestionContext(getSuggestionContextKey(contact, conversation, settings, accountId))) {runtime("human","当前消息需要人工处理");return;}
   runtime("generating");
-  const generationStartedAt = Date.now();
+  let activeGenerationStartedAt = Date.now();
   const result = await generateSuggestions(contact, conversation, settings, {
     auto: true,
     accountId,
     signal,
     groupReplyDecision: isGroup,
-    onMuseQueue:running=>{if(!signal.aborted)runtime(running?"generating":"waiting",running?"Muse 正在生成":"等待 Muse 排队");},
+    onMuseQueue: running => {
+      if (!signal.aborted) {
+        // Queue waiting time should not consume the reply staleness budget.
+        if (running) activeGenerationStartedAt = Date.now();
+        runtime(running ? "generating" : "waiting", running ? "Muse 正在生成" : "等待 Muse 排队");
+      }
+    },
   });
   if (signal.aborted) return;
   decisionDetails = result.decisionDetails;
@@ -530,7 +540,7 @@ async function autoReplyInboundOnce(m: Message, signal: AbortSignal): Promise<"r
     runtime("human", result.error);
     return;
   }
-  if (Date.now() < generationStartedAt || Date.now() - generationStartedAt >= SUGGESTION_MAX_AGE_MS) {
+  if (Date.now() < activeGenerationStartedAt || Date.now() - activeGenerationStartedAt >= SUGGESTION_MAX_AGE_MS) {
     if (settings.aiProvider === "muse") {
       runtime("waiting", "Muse 生成耗时过长，正在重新生成");
       return "retry";
@@ -609,7 +619,7 @@ async function autoReplyInboundOnce(m: Message, signal: AbortSignal): Promise<"r
     phoneId: freshChat.phoneId,
     inboundId: m.id,
     contextKey,
-    validUntil: generationStartedAt + SUGGESTION_MAX_AGE_MS,
+    validUntil: activeGenerationStartedAt + SUGGESTION_MAX_AGE_MS,
     replyReceivedAt: autoReplyReceivedAt,
     museAccountId: result.museAccountId,
     museAccountName: result.museAccountName,
