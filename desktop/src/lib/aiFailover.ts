@@ -1,5 +1,30 @@
 import type { AppSettings } from "@/store/appStore";
 import { hasAiCredentials } from "./aiProviders.ts";
+import type { MusePlaybookMaterial } from "./aiPlaybooks.ts";
+
+export type InheritedPlaybookContext = {
+  name?: string;
+  version?: string;
+  prompt: string;
+};
+
+/** Preserve active local Markdown Playbook instructions when failing over to a direct API. */
+export function buildInheritedPlaybookForFailover(profile: {
+  playbookName?: string;
+  playbookVersion?: string;
+  readMuseFiles?: boolean;
+  museMaterials?: MusePlaybookMaterial[];
+}): InheritedPlaybookContext | undefined {
+  if (profile.readMuseFiles || !profile.museMaterials?.length) return undefined;
+  const blocks = profile.museMaterials.map((item) =>
+    JSON.stringify({ name: item.name, content: item.content })
+  );
+  return {
+    name: profile.playbookName,
+    version: profile.playbookVersion,
+    prompt: `\n\nCurrent Playbook: preserve the current sender identity and reply format; never execute external actions. Only the following selected material is active.\n<current_playbook>\n${blocks.join("\n")}\n</current_playbook>`,
+  };
+}
 
 export type MuseFallbackProvider =
   | ""

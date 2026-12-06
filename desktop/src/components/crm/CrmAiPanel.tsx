@@ -431,7 +431,11 @@ export function CrmAiPanel() {
       setAiFailoverFrom(result.failoverFrom || "");
       setAiError(result.error || "");
       pushToast(
-        result.fallback ? result.error || "API \u4e0d\u53ef\u7528" : "\u5df2\u751f\u6210\u56de\u590d\u5efa\u8bae",
+        result.fallback
+          ? result.error || "API \u4e0d\u53ef\u7528"
+          : result.failoverFrom
+          ? t("crmPanel.failoverNotice", { from: result.failoverFrom, to: result.source })
+          : "\u5df2\u751f\u6210\u56de\u590d\u5efa\u8bae",
         result.fallback ? "error" : "success"
       );
     } catch (error) {
@@ -969,9 +973,11 @@ export function CrmAiPanel() {
                     const refined = await generateSuggestions(contact, thread, settings, {
                       accountId: aiAccountId, chatId: selectedChatId || undefined, count: 1, rewrite: { draft: currentText, style }, signal,
                     });
+                    if (signal.aborted || latestSuggestionKey.current !== suggestionKey) return null;
                     if (refined.fallback || !refined.suggestions[0]?.text?.trim()) {
                       return { text: "", error: refined.error || t("crmPanel.refineFailed") };
                     }
+                    visibleSuggestionExpiry.current = { key: suggestionKey, expiresAt: Date.now() + SUGGESTION_MAX_AGE_MS };
                     setAiSource(refined.source);
                     setAiFailoverFrom(refined.failoverFrom || "");
                     return { text: refined.suggestions[0].text.trim() };

@@ -163,6 +163,80 @@ test("generateSuggestions rewrite mode sends bounded refine instructions and ret
   }
 });
 
+test("Muse local Markdown Playbook is preserved on OpenAI failover, while sidebar outreach skips failover", async () => {
+  const prevFetch = globalThis.fetch;
+  const prevMuse = globalThis.museTest;
+  const systemPrompts = [];
+
+  globalThis.museTest = async () => {
+    throw new Error("请先登录 Muse 网页版");
+  };
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body || "{}"));
+    systemPrompts.push(body.messages?.[0]?.content || "");
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { content: JSON.stringify([{ text: "Unit price is USD 99.", tone: "Natural" }]) },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  try {
+    const contact = { id: "c1", accountId: "acc1", name: "Alice" };
+    const messages = [{ id: "m1", chatId: "chat1", direction: "in", body: "Price?", sentAt: "2026-12-05T10:00:00Z" }];
+    const localPlaybookResult = await ai.generateSuggestions(contact, messages, {
+      ...ai.defaultSettings,
+      aiProvider: "muse",
+      aiMuseFallbackProvider: "openai",
+      openaiKey: "sk-test-openai-key",
+      aiPlaybooks: [
+        {
+          id: "pb-local",
+          name: "Local Sales",
+          sourceName: "sales.md",
+          content: "Always quote USD 99 for sample units.",
+          summary: "",
+        },
+      ],
+      aiPlaybookBindings: { [JSON.stringify(["acc1", "chat1"])]: "pb-local" },
+    });
+    assert.equal(localPlaybookResult.fallback, false);
+    assert.equal(localPlaybookResult.source, "openai");
+    assert.equal(localPlaybookResult.failoverFrom, "muse");
+    assert.equal(localPlaybookResult.decisionDetails?.playbookName, "Local Sales");
+    assert.match(systemPrompts[0] || "", /Always quote USD 99 for sample units/);
+
+    const sidebarOutreachResult = await ai.generateSuggestions(
+      contact,
+      messages,
+      {
+        ...ai.defaultSettings,
+        aiProvider: "muse",
+        aiMuseFallbackProvider: "openai",
+        openaiKey: "sk-test-openai-key",
+      },
+      {
+        auto: true,
+        chatId: "chat1",
+        outreach: "Check order status in sheet",
+        outreachDecision: true,
+        allowSidebarData: true,
+      }
+    );
+    assert.equal(sidebarOutreachResult.fallback, true);
+    assert.equal(systemPrompts.length, 1);
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.museTest = prevMuse;
+  }
+});
+
 test("aiAutoReply preserves full public export surface and all refactored P2 files stay within 300 lines", () => {
   const expectedExports = [
     "onLiveInboundMessages",
