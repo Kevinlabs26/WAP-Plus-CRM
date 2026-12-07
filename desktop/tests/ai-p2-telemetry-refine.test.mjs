@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { build } from "esbuild";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { normalizeAiDecisionDetails } from "../src/lib/aiDecisionDetails.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -43,9 +45,17 @@ const bundled = await build({
   ],
 });
 
-const ai = await import(
-  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
-);
+// Node includes the full module URL in every warning stack frame.
+const bundleDirectory = fs.mkdtempSync(join(tmpdir(), "wap-ai-telemetry-"));
+const bundlePath = join(bundleDirectory, "fixture.mjs");
+let ai;
+try {
+  fs.writeFileSync(bundlePath, bundled.outputFiles[0].contents);
+  ai = await import(pathToFileURL(bundlePath).href);
+} finally {
+  fs.rmSync(bundlePath, { force: true });
+  fs.rmdirSync(bundleDirectory);
+}
 
 test("Muse failover stamps failoverFrom and resolvedProvider and normalizeAiDecisionDetails retains them", async () => {
   const prevFetch = globalThis.fetch;
