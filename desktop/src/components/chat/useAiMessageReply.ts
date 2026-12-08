@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "@/store/appStore";
 import { generateSuggestions, getSuggestionContextKey, hasRealAiKey } from "@/lib/aiSuggest";
+import { extractInboundVisionImages, supportsOpenAiVision } from "@/lib/aiVisionInput";
 import { createSuggestionCache, markManualSuggestionContext } from "@/lib/aiSuggestionCache";
 import { ingestString } from "@/store/bridgeIngestHelpers";
 import { translateCurrent as t } from "@/i18n";
@@ -44,8 +45,14 @@ export function useAiMessageReply(opts: {
       pushToast(t("messageMenu.aiDraftBusy"), "info");
       return false;
     }
+    const providerSupportsVision =
+      settings.aiProvider === "gemini" ||
+      settings.aiProvider === "vertex" ||
+      supportsOpenAiVision(settings.aiProvider, settings.aiModel || settings.customAiModel);
+    const hasVisionImage =
+      providerSupportsVision && extractInboundVisionImages([message], message).length > 0;
     if ((message.mediaType === "audio" && !message.transcript?.trim()) ||
-        (!message.transcript?.trim() && !message.mediaCaption?.trim() &&
+        (!hasVisionImage && !message.transcript?.trim() && !message.mediaCaption?.trim() &&
           (!message.body?.trim() || (message.mediaType && /^\[[^\]]+\]$/.test(message.body.trim()))))) {
       pushToast(t("messageMenu.aiNeedsText"), "info");
       return false;
@@ -87,7 +94,12 @@ export function useAiMessageReply(opts: {
       opts.setReplyTo({ id: message.id, direction: message.direction,
         body: ingestString(message.transcript || message.mediaCaption || message.body, 160) });
       opts.setDraftReply(text);
-      pushToast(t("messageMenu.aiFilled"), "success");
+      pushToast(
+        result.failoverFrom
+          ? t("crmPanel.failoverNotice", { from: result.failoverFrom, to: result.source })
+          : t("messageMenu.aiFilled"),
+        "success"
+      );
       return true;
     } catch (error) {
       if (sameContext()) pushToast(error instanceof Error ? error.message : t("messageMenu.aiFailed"), "error");

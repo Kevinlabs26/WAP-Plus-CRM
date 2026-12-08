@@ -1,6 +1,14 @@
 import { gateConfigFromRuntime, sendRuntimeFromSettings } from "@/channels";
 import { setSendGateConfigProvider } from "@/channels/sendGate";
-import { setMusePrivacyIdentityProvider } from "@/lib/museChatPrivacy";
+import { setMusePrivacyGateMessageProvider, setMusePrivacyIdentityProvider, setMusePrivacySettingsProvider } from "@/lib/museChatPrivacy";
+import { setAiPrivacyPolicyProvider } from "@/lib/aiPrivacy";
+import { setPlaybookConversationsProvider } from "@/lib/aiPlaybooks";
+import {
+  getLocaleVersion,
+  normalizeLocale,
+  subscribeLocaleChanges,
+  translate,
+} from "../i18n/runtime.ts";
 import { create } from "zustand";
 import type { AppState, AppSettings, SliceContext } from "./types";
 import { calcStats } from "./calcStats";
@@ -74,6 +82,7 @@ export const useAppStore = create<AppState>((set, get) => {
     unreadHoldUntilByChatId: {},
     hydrated: false,
     uiReady: false,
+    i18nRevision: getLocaleVersion(),
 
     ...createUiSlice(ctx),
     ...createMessageActionsSlice(ctx),
@@ -94,6 +103,8 @@ export const useAppStore = create<AppState>((set, get) => {
     ...mixins.contactMergeActions,
   };
 });
+
+setPlaybookConversationsProvider(useAppStore.getState);
 
 setSendGateConfigProvider(() => {
   const state = useAppStore.getState();
@@ -123,6 +134,19 @@ setMusePrivacyIdentityProvider(() => {
     privacyIdentities=[...state.contacts,...state.settings.waAccounts];
   }
   return privacyIdentities;
+});
+setMusePrivacySettingsProvider(() => useAppStore.getState().settings.musePrivacyByAccountId);
+setMusePrivacyGateMessageProvider(() => translate(normalizeLocale(useAppStore.getState().settings.uiLanguage), "muse.privacyGate"));
+setAiPrivacyPolicyProvider(() => {
+  const { settings } = useAppStore.getState();
+  return {
+    terms: settings.museBlockedTerms,
+    redaction: translate(normalizeLocale(settings.uiLanguage), "aiPrivacy.redaction"),
+  };
+});
+
+subscribeLocaleChanges(() => {
+  useAppStore.setState({ i18nRevision: getLocaleVersion() });
 });
 
 export { flushPersist } from "./persist";

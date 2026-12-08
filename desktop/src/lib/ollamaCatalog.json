@@ -1,0 +1,6 @@
+[
+  { "id": "qwen2.5:7b", "name": "Qwen 2.5 7B", "role": "baseline", "sizeGb": 4.7, "ramGiB": 16, "freeRamGiB": 8, "vramGiB": 8 },
+  { "id": "qwen3.5:9b-q4_K_M", "name": "Qwen 3.5 9B", "role": "balanced", "sizeGb": 6.6, "ramGiB": 24, "freeRamGiB": 12, "vramGiB": 10 },
+  { "id": "gemma4:12b", "name": "Gemma 4 12B", "role": "multilingual", "sizeGb": 8, "ramGiB": 24, "freeRamGiB": 14, "vramGiB": 12 },
+  { "id": "qwen3.5:27b-q4_K_M", "name": "Qwen 3.5 27B", "role": "heavy", "sizeGb": 17, "ramGiB": 32, "freeRamGiB": 24, "vramGiB": 24, "accelerated": true }
+]

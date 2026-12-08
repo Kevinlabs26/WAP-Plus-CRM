@@ -46,13 +46,19 @@ export function createSuggestionCache() {
         }, controller.signal).then((result) => {
           updates.listeners.clear();
           controller.signal.throwIfAborted();
-          if (Date.now() >= entry.expiresAt || Date.now() < entry.createdAt) {
+          const completedAt = Date.now();
+          if (completedAt >= entry.expiresAt || completedAt < entry.createdAt) {
             if (entries.get(key) === entry) entries.delete(key);
             throw new Error("Reply suggestions expired; please generate again.");
           }
           if (entries.get(key) === entry) {
             if (result.fallback || result.source === "mock") entries.delete(key);
-            else entry.result = result;
+            else {
+              // Start the 5-minute reading window from completion so queue/generation latency does not shorten it.
+              entry.createdAt = completedAt;
+              entry.expiresAt = completedAt + SUGGESTION_MAX_AGE_MS;
+              entry.result = result;
+            }
           }
           return result;
         }, (error: unknown) => {

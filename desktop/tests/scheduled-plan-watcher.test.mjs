@@ -17,7 +17,7 @@ const {isRetryableOutgoing}=await import('../src/store/outgoingRetry.ts');
 const target={id:'chat',chatId:'chat',contactId:'contact',contactName:'Group',recipient:'12345@g.us',accountId:'owner',status:'pending'};
 function setup(){
  const oldWindow=globalThis.window;globalThis.window={setInterval:()=>1,clearInterval(){}};
- const calls=[];globalThis.watcherGates=[];globalThis.watcherTransport=async(kind,args)=>{calls.push([kind,args]);return {ok:true,id:'remote-id'};};
+ const calls=[];globalThis.watcherGates=[];globalThis.watcherTransport=async(kind,args)=>{calls.push([kind,args]);return {ok:true,id:'remote-id',jid:'12345@g.us'};};
  const state={hydrated:true,uiReady:true,chats:[{id:'chat',contactId:'contact',accountId:'owner'}],contacts:[{id:'contact',name:'Group',isGroup:true,channelAddress:'12345@g.us',accountId:'owner'}],messages:[],settings:{waAccounts:[{id:'owner',status:'connected'},{id:'other',status:'connected'}],activeAccountId:'other',liveBaileysAccountId:'other',chatFolders:[],chatFolderClones:[]},baileysUi:{connection:'connected'},
  enqueueOutgoingMessage(input){const id='message-'+state.messages.length;state.messages.push({...input,id,direction:'out'});return id;},patchMessage(id,patch){Object.assign(state.messages.find(m=>m.id===id),patch);},updateMessageDelivery(id,patch){Object.assign(state.messages.find(m=>m.id===id),patch);}};
  globalThis.watcherState=state;ScheduledPlanWatcher();return {state,calls,deps:globalThis.watcherDeps,cleanup(){globalThis.planWatcherCleanup();globalThis.window=oldWindow;}};
@@ -31,8 +31,9 @@ for(const kind of ['text','image','audio','video','file'])test(`scheduled ${kind
  assert.equal(result.ok,true);assert.equal(h.calls.length,1);assert.equal(h.calls[0][0],kind==='text'?'text':kind==='image'?'image':'document');
  const args=h.calls[0][1];assert.equal(args[0],'12345@g.us');assert.equal(args.at(-1).accountId,'owner');
  assert.equal(globalThis.watcherGates[0].gap,45);assert.equal(globalThis.watcherGates[0].input.accountId,'owner');
- assert.equal(h.state.messages[0].systemKind,'scheduled_plan');assert.equal(h.state.messages[0].deliveryStatus,'sent');
+ assert.equal(h.state.messages[0].systemKind,'scheduled_plan');assert.equal(h.state.messages[0].deliveryStatus,'server');
  assert.equal(h.state.messages[0].waMessageId,'remote-id');
+ assert.equal(h.state.messages[0].waKey.remoteJid,'12345@g.us');
  assert.equal(h.deps.enqueue(p,{...target,messageId:id}),id);assert.equal(h.state.messages.length,1,'rate-limit retry reuses the outgoing record');
  assert.equal(isRetryableOutgoing({...h.state.messages[0],deliveryStatus:'queued'}),false,'ordinary queue cannot double-send plan items');
  }finally{h.cleanup();}
@@ -52,11 +53,24 @@ test('cancellation after waiting for the gate prevents transport, and uncertain 
 test('new-contact plans retain the explicitly selected account during availability checks',()=>{
  const h=setup();try{
   h.state.contacts[0]={id:'contact',name:'New contact',phone:'+12025550123',accountId:'owner'};
+  h.state.chats[0]={...h.state.chats[0],hasMessageHistory:false};
   const selected={...target,recipient:'+12025550123',accountId:'other'};
   assert.equal(h.deps.availability(selected),'ready');
   h.state.settings.waAccounts=h.state.settings.waAccounts.filter(account=>account.id!=='other');
   assert.equal(h.deps.availability(selected),'missing','deleted accounts cannot be replaced with another sender');
  }finally{h.cleanup();}
+});
+
+test("a confirmed receipt arriving during send is preserved if the local request later times out", () => {
+  const h = setup();
+  try {
+    const id = h.deps.enqueue({ text: "Body" }, target);
+    Object.assign(h.state.messages[0], { deliveryStatus: "delivered", waReceiptStatus: "delivered", waMessageId: "confirmed" });
+    h.deps.finish(id, { ok: false, uncertain: true, message: "request timeout" });
+    assert.equal(h.state.messages[0].deliveryStatus, "delivered");
+    assert.equal(h.state.messages[0].waMessageId, "confirmed");
+    assert.notEqual(h.state.messages[0].deliveryUncertain, true);
+  } finally { h.cleanup(); }
 });
 
 for(const kind of ['audio','video'])test(`native ${kind} uses the correct route and step-specific content`,async()=>{

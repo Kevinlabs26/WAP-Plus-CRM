@@ -6,6 +6,17 @@ type ActivityDeps = {
   persist: () => void;
 };
 
+export function createActivity(contactId: string, kind: ActivityKind, title: string, detail?: string): Activity {
+  return {
+    id: `act-${Date.now()}-${crypto.randomUUID()}`,
+    contactId,
+    kind,
+    title,
+    detail,
+    at: new Date().toISOString(),
+  };
+}
+
 export function createActivityActions({
   getActivities,
   setActivities,
@@ -19,14 +30,7 @@ export function createActivityActions({
       detail?: string
     ) {
       if (!contactId) return;
-      const activity: Activity = {
-        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        contactId,
-        kind,
-        title,
-        detail,
-        at: new Date().toISOString(),
-      };
+      const activity = createActivity(contactId, kind, title, detail);
       setActivities((activities) => [activity, ...activities].slice(0, 2000));
       persist();
     },

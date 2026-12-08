@@ -70,19 +70,26 @@ const catalogRoutes = readFileSync(
 assert.match(catalogRoutes, /getCatalog/);
 assert.match(catalogRoutes, /priceAmount1000/);
 
-const bridgeIndex = readFileSync(
-  new URL("../baileys-bridge/index.mjs", import.meta.url),
-  "utf8"
-);
-assert.match(bridgeIndex, /sock\.ev\.on\("labels\.edit"/);
-assert.match(bridgeIndex, /sock\.ev\.on\("labels\.association"/);
-assert.match(bridgeIndex, /eventsDroppedThrough = removed\[removed\.length - 1\]\?\.seq/);
-assert.match(bridgeIndex, /shouldSyncHistoryMessage: \(\) => true/);
-assert.match(bridgeIndex, /FULL_HISTORY_SYNC_ON_DEMAND/);
-assert.match(bridgeIndex, /useMultiFileAuthState\(authDir\)/);
-assert.doesNotMatch(bridgeIndex, /auth-state\.json|useAtomicAuthState/);
-assert.match(bridgeIndex, /browser: Browsers\.ubuntu\("Chrome"\)/);
-assert.doesNotMatch(bridgeIndex, /Browsers\.macOS\("Desktop"\)/);
+const bridgeSources = [
+  "../baileys-bridge/index.mjs",
+  "../baileys-bridge/accountSession.mjs",
+  "../baileys-bridge/sessionStorage.mjs",
+  "../baileys-bridge/sessionActions.mjs",
+  "../baileys-bridge/sessionHistoryHandlers.mjs",
+  "../baileys-bridge/sessionRealtimeHandlers.mjs",
+  "../baileys-bridge/sessionTransport.mjs",
+]
+  .map((relPath) => readFileSync(new URL(relPath, import.meta.url), "utf8"))
+  .join("\n");
+assert.match(bridgeSources, /sock\.ev\.on\("labels\.edit"/);
+assert.match(bridgeSources, /sock\.ev\.on\("labels\.association"/);
+assert.match(bridgeSources, /eventsDroppedThrough = removed\[removed\.length - 1\]\?\.seq/);
+assert.match(bridgeSources, /shouldSyncHistoryMessage: \(\) => true/);
+assert.match(bridgeSources, /FULL_HISTORY_SYNC_ON_DEMAND/);
+assert.match(bridgeSources, /useEncryptedMultiFileAuthState\(\s*authDir,\s*masterKeyBuffer\s*\)/);
+assert.doesNotMatch(bridgeSources, /auth-state\.json|useAtomicAuthState/);
+assert.match(bridgeSources, /browser: Browsers\.ubuntu\("Chrome"\)/);
+assert.doesNotMatch(bridgeSources, /Browsers\.macOS\("Desktop"\)/);
 
 const audioConvert = readFileSync(
   new URL("../baileys-bridge/audioConvert.mjs", import.meta.url),
@@ -96,7 +103,7 @@ assert.match(audioConvert, /timeoutMs: FFMPEG_AUDIO_TIMEOUT_MS/);
 assert.match(audioConvert, /timeoutMs: FFMPEG_GIF_TIMEOUT_MS/);
 
 const watcher = readFileSync(
-  new URL("../src/components/bridge/BaileysWatcher.tsx", import.meta.url),
+  new URL("../src/components/bridge/baileysStatusSync.ts", import.meta.url),
   "utf8"
 );
 assert.match(watcher, /result\.gap && result\.gap\.count > 0/);
@@ -139,7 +146,7 @@ const sendQueue = readFileSync(
   new URL("../src/components/bridge/SendQueueWatcher.tsx", import.meta.url),
   "utf8"
 );
-assert.match(sendQueue, /if \(msg\.mediaType\) return/);
+assert.match(sendQueue, /if \(msg\.mediaType && !isQueuedWelcomeImage\(msg\) && !isQueuedAiReplyImage\(msg\)\) return/);
 
 const baileysCore = readFileSync(
   new URL("../src/lib/baileysCore.ts", import.meta.url),
@@ -224,6 +231,15 @@ assert.equal(groupMessage?.isGroup, true);
 assert.equal(groupMessage?.senderName, "Alice");
 assert.equal(groupMessage?.senderPhoneE164, "+12025550123");
 assert.equal(contacts.get("120363012345678@g.us")?.lastMessage, "Alice: 大家好");
+
+const deliveredVoice = ingest.ingestMessage({
+  key: { id: "history-voice", remoteJid: "123456789012345@lid", fromMe: true },
+  messageTimestamp: 1_700_000_000,
+  message: { audioMessage: { seconds: 10, ptt: true } },
+  userReceipt: [{ userJid: "12025550123@s.whatsapp.net", receiptTimestamp: 1_700_000_010 }],
+});
+assert.equal(deliveredVoice?.waReceiptStatus, "delivered");
+assert.equal(deliveredVoice?.waKey.remoteJidAlt, "12025550123@s.whatsapp.net");
 
 const quotedGroupMessage = ingest.ingestMessage({
   key: {

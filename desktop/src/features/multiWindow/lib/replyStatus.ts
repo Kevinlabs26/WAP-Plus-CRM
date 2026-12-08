@@ -1,6 +1,6 @@
 import type { AppSettings } from "@/store/appStore";
 import type { ChatPreview, Contact, Message } from "@/types/crm";
-import { resolveAutoReplyScope } from "../../../lib/autoReplyScope.ts";
+import { resolveAutoReplyScope, type AutoReplyChats } from "../../../lib/autoReplyScope.ts";
 import { hasAiCredentials } from "../../../lib/aiProviders.ts";
 import { evaluateAutoReplyDecision, getRecentManualTakeover, isWithinAutoReplyHours, resolveAutoReplyPolicy } from "../../../lib/aiSafety.ts";
 import type { AutoReplyRuntime, AutoReplyPhase } from "../../../lib/autoReplyRuntime";
@@ -9,12 +9,13 @@ export type MultiWindowReplyStatus = "auto" | "manual" | "paused" | "takeover" |
 
 export function multiWindowReplyStatus(
   settings: AppSettings, chat: ChatPreview, contact: Contact | undefined,
-  messages: readonly Message[], accountId: string, connected: boolean, now = Date.now(), runtime?: AutoReplyRuntime
+  messages: readonly Message[], accountId: string, connected: boolean, now = Date.now(), runtime?: AutoReplyRuntime, membership?: AutoReplyChats
 ) {
-  const scope = resolveAutoReplyScope(settings, chat.id);
+  const isGroup = !!(chat.isGroup || contact?.isGroup);
+  const scope = resolveAutoReplyScope(settings, chat.id, isGroup, membership);
   let status: MultiWindowReplyStatus;
   if (scope.source === "paused") status = "paused";
-  else if (chat.isGroup || contact?.isGroup || chat.localOnly || scope.mode === "manual") status = "manual";
+  else if (chat.localOnly || isGroup && settings.sendChannel !== "baileys" || scope.mode === "manual") status = "manual";
   else if (!contact) status = "unavailable";
   else if (!connected) status = "offline";
   else if (!hasAiCredentials(settings)) status = "ai";

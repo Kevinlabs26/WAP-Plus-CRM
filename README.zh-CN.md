@@ -24,7 +24,7 @@ WAP Plus CRM 用于在电脑上管理客户、会话、AI 辅助和销售跟进�
 
 ## 隐私与安全边界
 
-- 消息、联系人、SQLite 数据库和 Baileys 登录凭证默认保存在本机。本版本不提供端到端云同步，也不保证本地数据库静态加密。
+- 消息、联系人、SQLite 数据库和 Baileys 登录凭证默认保存在本机。在 Windows 和 macOS 桌面端，本地 SQLite 数据库、自动备份、云上传恢复记录以及持久同步缓存默认使用由本机当前用户凭据保护的密钥加密（Windows DPAPI / macOS Keychain + SQLCipher）；但本地媒体缓存和手动明文 JSON 导出等仍需妥善保管。本版本不提供端到端云同步。
 - API Key 仅用于本机 AI 请求。使用第三方 AI 提供商时，发送给模型的内容取决于你主动触发的功能和所选提供商，请先阅读对应的隐私政策。
 - 不要提交 `reasonix.toml`、`.reasonix/`、`baileys-auth/`、数据库、日志、导出文件、真实 Token 或 API Key。
 - 公开提交问题时，不要粘贴手机号、聊天内容、二维码、登录凭证或完整日志。安全问题请参考 [SECURITY.md](SECURITY.md)。
@@ -47,7 +47,7 @@ WAP Plus CRM/
 ├── docs/                 # 需求、架构、通道和协议文档
 │   └── protocol-plan/    # 历史协议记录，不是当前事实来源
 ├── shared/               # 共享协议定义和契约测试数据
-├── desktop/              # Tauri 2 + React + TypeScript + Drizzle 桌面应用
+├── desktop/              # Tauri 2 + React + TypeScript + SQLite (SQLCipher) 桌面应用
 │   ├── src/              # 会话、CRM 和设置界面
 │   ├── baileys-bridge/   # 内嵌 Baileys Node sidecar
 │   └── src-tauri/        # 负责 ADB、Bridge 和 Baileys 进程的 Rust 宿主
@@ -140,7 +140,7 @@ adb forward tcp:17890 tcp:17890
 
 | 领域 | 技术 |
 |---|---|
-| 桌面端 | Tauri 2 · React · TypeScript · Tailwind · Zustand · Drizzle · SQLite |
+| 桌面端 | Tauri 2 · React · TypeScript · Tailwind · Zustand · Rust rusqlite · SQLCipher |
 | 默认通道 | 通过桌面 sidecar 运行的内嵌 Baileys |
 | 备用通道 | Kotlin · Accessibility · Overlay · ADB Android Bridge |
 | 协议 | 基于 TCP/WebSocket/ADB 的 JSON envelope |

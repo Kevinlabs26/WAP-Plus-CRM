@@ -66,7 +66,7 @@ test('queued events from a reset session are discarded and cannot advance the ne
   BaileysWatcher();
   try {
     timers.find(t => t.ms === 1500).fn(); await settle();
-    timers.find(t => t.ms === 40).fn();
+    assert.equal(timers.filter(t => t.ms === 40).length, 0);
     globalThis.syncEpoch = 1;
     frames.shift()(); await settle();
     assert.deepEqual(received, []);

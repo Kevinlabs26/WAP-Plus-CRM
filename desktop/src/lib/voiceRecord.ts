@@ -83,11 +83,11 @@ export async function startVoiceRecording(): Promise<{
   try {
     audioContext = new AudioContext();
     analyser = audioContext.createAnalyser();
-    analyser.fftSize = 256;
-    analyser.smoothingTimeConstant = 0.72;
+    // Use a 1024-sample window (~21ms at 48kHz) so 60fps polling captures speech peaks without gaps.
+    analyser.fftSize = 1024;
     levelSamples = new Uint8Array(new ArrayBuffer(analyser.fftSize));
     audioContext.createMediaStreamSource(stream).connect(analyser);
-    void audioContext.resume();
+    void audioContext.resume().catch(() => undefined);
   } catch {
     audioContext = null;
     analyser = null;
@@ -165,8 +165,8 @@ export async function startVoiceRecording(): Promise<{
     }
   };
 
-  // 周期性 data，避免部分浏览器只在 stop 才给一大块
-  try { recorder.start(250); }
+  // Emit 1s chunks to avoid main-thread event pressure while keeping long recordings bounded.
+  try { recorder.start(1000); }
   catch (error) { stream.getTracks().forEach(track => track.stop()); stopMeter(); throw error; }
 
   return {
@@ -204,6 +204,9 @@ export async function startVoiceRecording(): Promise<{
       if (recorder.state !== "paused") return;
       if (pausedAt != null) pausedMs += Date.now() - pausedAt;
       pausedAt = null;
+      if (audioContext && audioContext.state === "suspended") {
+        void audioContext.resume().catch(() => undefined);
+      }
       recorder.resume();
     },
     durationSec: () => voiceDurationSeconds(elapsedMs()),

@@ -1,5 +1,6 @@
 import type { ChatPreview, Message, WaMessageKey } from "@/types/crm";
 import { remapPlaybookBindings } from "@/lib/aiPlaybooks";
+import { remapPromptPlanBindings } from "@/lib/promptPlans";
 import { getMessageFromDb, searchMessagesInDb } from "@/lib/storage";
 import { cacheMediaUrl, dropMediaCache } from "@/lib/mediaCache";
 import type { AppState, SliceContext } from "./types";
@@ -8,8 +9,8 @@ import { persist, scheduleStatsRecompute } from "./persist";
 import { pruneChatFolderRefs } from "./chatFolderCleanup";
 import { isRetryableOutgoing } from "./outgoingRetry";
 import { mergeMessagesByTime, outgoingSentAt, messageOrderTime } from "./messageOrdering";
-import { earliestConversationMessage, isConversationOutgoing } from "@/lib/leadInbox";
-import { latestSuccessfulOutgoing } from "@/lib/chatActivity";
+import { isConversationOutgoing } from "@/lib/leadInbox";
+import { chatHasMessageHistory, withOutgoingChatHistory } from "@/lib/chatActivity";
 
 export function createMessageActionsSlice({
   set,
@@ -49,7 +50,8 @@ export function createMessageActionsSlice({
         input.accountId ||
         state.chats.find((chat) => chat.id === chatId)?.accountId ||
         state.contacts.find((contact) => contact.id === contactId)?.accountId;
-      const id = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const id = input.dedupeId || `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      if (input.dedupeId && state.messages.some(message => message.id === id)) return id;
       let latestAt = -Infinity;
       for (const message of state.messages) {
         const owner = message.accountId || message.deviceId;
@@ -74,6 +76,7 @@ export function createMessageActionsSlice({
         mediaMime: input.mediaMime,
         mediaFileName: input.mediaFileName,
         mediaCaption: input.mediaCaption,
+        mediaThumbUrl: input.mediaThumbUrl,
         lastError: input.lastError,
         retryCount: 0,
         nextAttemptAt: input.nextAttemptAt,
@@ -85,7 +88,13 @@ export function createMessageActionsSlice({
         accountPhoneE164: state.settings.waAccounts?.find(a => a.id === accountId)?.historyPhoneE164,
         systemKind: input.systemKind,
         aiReplyContextHash: input.aiReplyContextHash,
+        aiReplyImageAssetId: input.aiReplyImageAssetId,
         aiReplyInboundId: input.aiReplyInboundId,
+        aiReplyReceivedAt: input.aiReplyReceivedAt,
+        aiReplyDurationMs: input.aiReplyDurationMs,
+        aiReplyMuseAccountId: input.aiReplyMuseAccountId,
+        aiReplyMuseAccountName: input.aiReplyMuseAccountName,
+        aiDecisionDetails: input.aiDecisionDetails,
         aiAutoFollowUpRootId: input.aiAutoFollowUpRootId,
         aiAutoFollowUpStep: input.aiAutoFollowUpStep,
         aiAutoFollowUpSentAt: input.aiAutoFollowUpSentAt,
@@ -94,24 +103,20 @@ export function createMessageActionsSlice({
       };
       set((state) => ({
         messages: [...state.messages, msg],
-        chats: state.chats.map((c) =>
-          c.id === chatId
-            ? {
-                ...c,
-                lastMessage: input.body,
-                lastMessageDirection: "out",
-                lastSuccessfulOutgoing:latestSuccessfulOutgoing(c.lastSuccessfulOutgoing,msg),
-                replyPendingSince: isConversationOutgoing(msg) ? ""
-                  : c.replyPendingSince ?? (c.lastMessageDirection === "in" ? c.updatedAt : ""),
-                hasOutgoingHistory:
-                  c.hasOutgoingHistory || isConversationOutgoing(msg),
-                firstConversationMessage: earliestConversationMessage(c.firstConversationMessage, msg),
-                hasMessageHistory: c.hasMessageHistory || isConversationOutgoing(msg),
-                updatedAt: sentAt,
-                unread: 0,
-              }
-            : c
-        ),
+        chats: state.chats.map((chat) => {
+          if (chat.id !== chatId) return chat;
+          const history = withOutgoingChatHistory(chat, msg);
+          return {
+            ...history,
+            hasMessageHistory: history.hasMessageHistory ?? chatHasMessageHistory(chat),
+            lastMessage: input.body,
+            lastMessageDirection: "out",
+            replyPendingSince: isConversationOutgoing(msg) ? ""
+              : chat.replyPendingSince ?? (chat.lastMessageDirection === "in" ? chat.updatedAt : ""),
+            updatedAt: sentAt,
+            unread: 0,
+          };
+        }),
       }));
       if (contactId && (status === "sent" || status === "local")) {
         get().logActivity(
@@ -163,15 +168,23 @@ export function createMessageActionsSlice({
 
     updateMessageDelivery: (id, patch) => {
       const prev = get().messages.find((m) => m.id === id);
-      const applied = get().patchMessage(id, patch);
+      if (prev?.waSendRejected && (patch.deliveryStatus === "sent" || patch.deliveryStatus === "server") &&
+          (!patch.waMessageId || patch.waMessageId === prev.waMessageId)) return;
+      if (prev?.waReceiptStatus && patch.deliveryStatus && ["sent", "server", "failed"].includes(patch.deliveryStatus) &&
+          (!patch.waMessageId || patch.waMessageId === prev.waMessageId)) return;
+      const completed = ["sent", "server", "delivered", "read", "played"].includes(patch.deliveryStatus || "");
+      const duration = prev?.systemKind === "ai_auto_reply" && !prev.aiAutoFollowUpStep &&
+        prev.aiReplyReceivedAt !== undefined && prev.aiReplyDurationMs === undefined && completed
+        ? { aiReplyDurationMs: Math.max(0, Date.now() - prev.aiReplyReceivedAt) }
+        : {};
+      const applied = get().patchMessage(id, { ...patch, ...duration });
       if (!applied) return;
       const next = get().messages.find((m) => m.id === id);
       if (next && isConversationOutgoing(next)) {
         set((state) => ({
           chats: state.chats.map((chat) =>
             chat.id === next.chatId
-              ? { ...chat, hasOutgoingHistory: true, hasMessageHistory: true,lastSuccessfulOutgoing:latestSuccessfulOutgoing(chat.lastSuccessfulOutgoing,next),
-                  firstConversationMessage: earliestConversationMessage(chat.firstConversationMessage, next),
+              ? { ...withOutgoingChatHistory(chat, next),
                   replyPendingSince: !chat.replyPendingSince || messageOrderTime(next) >= chat.replyPendingSince ? "" : chat.replyPendingSince }
               : chat
           ),
@@ -288,6 +301,7 @@ export function createMessageActionsSlice({
             chatFolders: folderRefs.folders,
             chatFolderClones: folderRefs.clones,
             aiPlaybookBindings: remapPlaybookBindings(state.settings.aiPlaybookBindings || {}, new Map([[chatId, null]])),
+            aiPromptPlanByChat: remapPromptPlanBindings(state.settings.aiPromptPlanByChat || {}, new Map([[chatId, null]])),
           },
         };
       });
@@ -364,6 +378,7 @@ export function createMessageActionsSlice({
         contactId,
         contactName: contact.name || contact.phone || contactId,
         lastMessage: "",
+        hasMessageHistory: false,
         unread: 0,
         updatedAt: new Date().toISOString(),
         phoneId:

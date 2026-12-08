@@ -1,4 +1,5 @@
-import type { MessageContactCard, WaMessageKey } from "@/types/crm";
+import { groupEventJid, groupEventParticipants } from "../lib/groupEventIdentity.ts";
+import type { Message, MessageContactCard, WaMessageKey } from "@/types/crm";
 import { isHiddenProtocolMessageBody } from "./messageOrdering.ts";
 
 function ingestString(value: unknown, max = 500): string {
@@ -72,8 +73,11 @@ export type ParsedEnvelope = {
     mediaSeconds?: number;
   };
   waKey?: WaMessageKey;
+  waReceiptStatus?: Message["waReceiptStatus"];
   systemKind?: string;
   systemAction?: string;
+  systemParticipants?: string[];
+  systemAuthor?: string;
   mentionedJids?: string[];
   mentionedMe?: boolean;
 };
@@ -303,6 +307,7 @@ export function parseMessageItem(
       waKey = {
         id: kid,
         remoteJid: remote,
+        remoteJidAlt: string(rawKey.remoteJidAlt, 200) || undefined,
         fromMe:
           typeof rawKey.fromMe === "boolean"
             ? rawKey.fromMe
@@ -353,8 +358,13 @@ body,
       undefined,
     quoted,
     waKey,
+    waReceiptStatus: direction === "out" && rawKey?.fromMe === true && waKey?.id === waId &&
+      (item.waReceiptStatus === "delivered" || item.waReceiptStatus === "read" || item.waReceiptStatus === "played")
+        ? item.waReceiptStatus : undefined,
     systemKind:
       typeof item.systemKind === "string" ? item.systemKind : undefined,
+    systemParticipants: groupEventParticipants(item.systemParticipants),
+    systemAuthor: groupEventJid(item.systemAuthor),
     systemAction:
       typeof item.systemAction === "string" ? item.systemAction : undefined,
     mentionedJids: Array.isArray(item.mentionedJids)

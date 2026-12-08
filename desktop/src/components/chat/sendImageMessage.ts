@@ -180,10 +180,12 @@ export async function sendImageMessage(
           deps.requiredMinGapSec
         );
     if (msgId) {
+      const id = "id" in raw && typeof raw.id === "string" ? raw.id : undefined;
+      const jid = "jid" in raw && typeof raw.jid === "string" ? raw.jid : undefined;
       deps.updateMessageDelivery(msgId, {
-        deliveryStatus: deps.isBaileys ? "sent" : "local",
-        waMessageId:
-          "id" in raw && typeof raw.id === "string" ? raw.id : undefined,
+        deliveryStatus: deps.isBaileys ? "server" : "local",
+        waMessageId: id,
+        ...(deps.isBaileys && id && jid ? {waKey: { id, remoteJid: jid, fromMe: true }} : {}),
         lastError: undefined,
       });
     }
