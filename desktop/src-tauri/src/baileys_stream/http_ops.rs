@@ -92,13 +92,26 @@ fn apply_events_payload(
     spec: &StreamAccountSpec,
     tracker: &mut PumpTracker,
     payload: Value,
-) {
+    sent_ack: u64,
+    event_limit: usize,
+) -> bool {
     tracker.blocked_by_phone_mismatch = false;
-    let events_empty = payload
+    let events_len = payload
         .get("events")
         .and_then(|value| value.as_array())
-        .map(|items| items.is_empty())
-        .unwrap_or(true);
+        .map(|items| items.len())
+        .unwrap_or(0);
+    let events_empty = events_len == 0;
+    let spool_sequence = payload.get("spoolSequence").and_then(|value| value.as_u64());
+    if let Some(has_backlog) = tracker.detect_cursor_ahead_of_spool(events_empty, spool_sequence) {
+        let db = app.state::<DbState>();
+        if let Ok(conn) = db.0.lock() {
+            let _ = cursor_store::reset_cursor(&conn, &spec.account_id);
+        }
+        return has_backlog;
+    }
+    tracker.last_spool_ack = tracker.last_spool_ack.max(sent_ack);
+    tracker.last_batch_full = event_limit > 0 && events_len >= event_limit;
     if let Some(next_cursor) = payload.get("cursor").and_then(|value| value.as_u64()) {
         if next_cursor < tracker.delivered_cursor && events_empty {
             tracker.delivered_cursor = 0;
@@ -136,6 +149,7 @@ fn apply_events_payload(
             },
         );
     }
+    false
 }
 
 pub async fn pull_events_and_emit(
@@ -145,6 +159,7 @@ pub async fn pull_events_and_emit(
     spec: &StreamAccountSpec,
     tracker: &mut PumpTracker,
     force: bool,
+    checkpoint_only: bool,
 ) -> Result<(), String> {
     let expects_phone = spec
         .expected_phone
@@ -156,57 +171,56 @@ pub async fn pull_events_and_emit(
     if tracker.blocked_by_phone_mismatch && !force {
         return Ok(());
     }
-    let event_limit = if tracker.pending_ack {
-        0
-    } else if tracker.storage_blocked {
-        200
-    } else {
-        40
-    };
-    let recent_suffix = if tracker.realtime_cursor == 0 {
-        "&recent=1&recentLimit=1000"
-    } else {
-        ""
-    };
-    let url = format!(
-        "{}/events?after={}&ack={}&realtimeAfter={}&limit={}{}",
-        runtime.base_url,
-        tracker.delivered_cursor,
-        tracker.acknowledged_cursor,
-        tracker.realtime_cursor,
-        event_limit,
-        recent_suffix
-    );
-    let response = attach_auth_headers(client.get(url), runtime, spec, true)
-        .timeout(HTTP_REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(|err| format!("events request failed: {err}"))?;
-    let status_code = response.status();
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|err| format!("events decode failed: {err}"))?;
-    if status_code.as_u16() == 409 {
-        tracker.blocked_by_phone_mismatch = true;
-        tracker.identity_ready = false;
-        let msg = payload
-            .get("error")
-            .and_then(|value| value.as_str())
-            .unwrap_or("Account phone mismatch")
-            .to_string();
-        emit_error(app, spec, Some(409), msg);
-        return Ok(());
+    for attempt in 0..2 {
+        let event_limit = tracker.next_event_limit(checkpoint_only && attempt == 0);
+        let sent_ack = tracker.acknowledged_cursor;
+        let recent_suffix = if !checkpoint_only && tracker.realtime_cursor == 0 {
+            "&recent=1&recentLimit=1000"
+        } else {
+            ""
+        };
+        let url = format!(
+            "{}/events?after={}&ack={}&realtimeAfter={}&limit={}{}",
+            runtime.base_url,
+            tracker.delivered_cursor,
+            sent_ack,
+            tracker.realtime_cursor,
+            event_limit,
+            recent_suffix
+        );
+        let response = attach_auth_headers(client.get(url), runtime, spec, true)
+            .timeout(HTTP_REQUEST_TIMEOUT)
+            .send()
+            .await
+            .map_err(|err| format!("events request failed: {err}"))?;
+        let status_code = response.status();
+        let payload: Value = response
+            .json()
+            .await
+            .map_err(|err| format!("events decode failed: {err}"))?;
+        if status_code.as_u16() == 409 {
+            tracker.blocked_by_phone_mismatch = true;
+            tracker.identity_ready = false;
+            let msg = payload
+                .get("error")
+                .and_then(|value| value.as_str())
+                .unwrap_or("Account phone mismatch")
+                .to_string();
+            emit_error(app, spec, Some(409), msg);
+            return Ok(());
+        }
+        if !status_code.is_success() {
+            let msg = payload
+                .get("error")
+                .and_then(|value| value.as_str())
+                .unwrap_or("Baileys events error")
+                .to_string();
+            emit_error(app, spec, Some(status_code.as_u16()), msg.clone());
+            return Err(msg);
+        }
+        if !apply_events_payload(app, spec, tracker, payload, sent_ack, event_limit) {
+            break;
+        }
     }
-    if !status_code.is_success() {
-        let msg = payload
-            .get("error")
-            .and_then(|value| value.as_str())
-            .unwrap_or("Baileys events error")
-            .to_string();
-        emit_error(app, spec, Some(status_code.as_u16()), msg.clone());
-        return Err(msg);
-    }
-    apply_events_payload(app, spec, tracker, payload);
     Ok(())
 }

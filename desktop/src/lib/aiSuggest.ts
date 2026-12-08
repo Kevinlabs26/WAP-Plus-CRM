@@ -148,6 +148,10 @@ export async function generateSuggestions(
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const museSubmissionUncertain =
+        (error instanceof Error && "museSubmissionUncertain" in error && error.museSubmissionUncertain === true) ||
+        /未重复提交|未重复发送|未重复生成|发送结果不明/.test(message);
+      const retryable = isRetryableMuseError(error, message, museSubmissionUncertain);
       if (message === "Muse 自动回复账号暂不可用，将稍后重新检查") {
         const apiFailover = await tryMuseApiFailover(message, false);
         if (apiFailover && !apiFailover.fallback) return apiFailover;
@@ -157,9 +161,16 @@ export async function generateSuggestions(
         const fallback = await primaryFallback(primaryMuseId);
         if (fallback) return fallback;
       }
-      const apiFailover = await tryMuseApiFailover(message, false);
+      const apiFailover = await tryMuseApiFailover(message, museSubmissionUncertain);
       if (apiFailover && !apiFailover.fallback) return apiFailover;
-      return { suggestions: [], source: "muse", fallback: true, error: message };
+      return {
+        suggestions: [],
+        source: "muse",
+        fallback: true,
+        error: message,
+        retryable,
+        ...(museSubmissionUncertain ? { submissionUncertain: true } : {}),
+      };
     }
   }
   if (profile.error) {
@@ -173,7 +184,7 @@ export async function generateSuggestions(
     return { suggestions: [], source: "muse", fallback: true, error: "Playbook 缺少已核对的 Workspace 版本，请先同步" };
   }
   if (opts?.auto && profile.workspacePlaybook && settings.aiPlaybookMuseAttemptAt > settings.aiPlaybookMuseSyncedAt) {
-    return { suggestions: [], source: "muse", fallback: true, error: "Playbook 最新版本尚未核对，请等待同步完成或手动重试同步" };
+    return { suggestions: [], source: "muse", fallback: true, error: "Playbook 最新版本尚未核对，请等待同步完成或手动重试同步", retryable: true };
   }
 
   const replyImageAssets =

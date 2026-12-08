@@ -65,7 +65,7 @@ async fn handle_signal(
     let needs_durable = !tracker.pending_ack && tracker.known_seq > tracker.delivered_cursor;
     let needs_live = tracker.known_live_seq > tracker.realtime_cursor;
     if became_ready || needs_durable || needs_live {
-        pull_events_and_emit(app, client, runtime, spec, tracker, became_ready).await?;
+        pull_events_and_emit(app, client, runtime, spec, tracker, became_ready, false).await?;
     }
     Ok(())
 }
@@ -82,17 +82,17 @@ async fn handle_control_command(
         Some(PumpCommand::Stop) | None => return Ok(true),
         Some(PumpCommand::Refresh) => {
             fetch_status_and_emit(app, client, runtime, spec, tracker).await?;
-            pull_events_and_emit(app, client, runtime, spec, tracker, true).await?;
+            pull_events_and_emit(app, client, runtime, spec, tracker, true, false).await?;
         }
         Some(PumpCommand::Reattach) => {
             tracker.reattach_frontend();
             fetch_status_and_emit(app, client, runtime, spec, tracker).await?;
-            pull_events_and_emit(app, client, runtime, spec, tracker, true).await?;
+            pull_events_and_emit(app, client, runtime, spec, tracker, true, false).await?;
         }
         Some(PumpCommand::ResetCursor { epoch }) => {
             if epoch == spec.epoch {
                 tracker.reset();
-                pull_events_and_emit(app, client, runtime, spec, tracker, true).await?;
+                pull_events_and_emit(app, client, runtime, spec, tracker, true, false).await?;
             }
         }
         Some(PumpCommand::Ack { epoch, cursor }) => {
@@ -102,8 +102,14 @@ async fn handle_control_command(
                     tracker.pending_ack = false;
                     tracker.pending_ack_since = None;
                 }
-                if tracker.known_seq > tracker.delivered_cursor || !tracker.pending_ack {
-                    pull_events_and_emit(app, client, runtime, spec, tracker, false).await?;
+                let needs_more_events = !tracker.pending_ack
+                    && (tracker.known_seq > tracker.delivered_cursor || tracker.last_batch_full);
+                let needs_spool_ack = !tracker.pending_ack
+                    && tracker.acknowledged_cursor > tracker.last_spool_ack;
+                if needs_more_events {
+                    pull_events_and_emit(app, client, runtime, spec, tracker, false, false).await?;
+                } else if needs_spool_ack {
+                    pull_events_and_emit(app, client, runtime, spec, tracker, false, true).await?;
                 }
             }
         }
@@ -131,7 +137,7 @@ async fn stream_session(
     *backoff_ms = 500;
 
     fetch_status_and_emit(app, client, runtime, spec, tracker).await?;
-    pull_events_and_emit(app, client, runtime, spec, tracker, false).await?;
+    pull_events_and_emit(app, client, runtime, spec, tracker, false, false).await?;
 
     let mut parser = SseParser::default();
     let mut byte_stream = response.bytes_stream();
@@ -148,7 +154,7 @@ async fn stream_session(
             _ = safety_ticker.tick() => {
                 tracker.expire_stale_pending_ack(SAFETY_HEARTBEAT_INTERVAL);
                 let became_ready = fetch_status_and_emit(app, client, runtime, spec, tracker).await?;
-                pull_events_and_emit(app, client, runtime, spec, tracker, became_ready).await?;
+                pull_events_and_emit(app, client, runtime, spec, tracker, became_ready, false).await?;
             }
             next_chunk = tokio::time::timeout(SSE_IDLE_TIMEOUT, byte_stream.next()) => {
                 let chunk = next_chunk

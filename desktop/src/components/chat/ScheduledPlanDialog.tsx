@@ -1,22 +1,37 @@
+import { Bookmark } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Input, Textarea } from "@/components/ui/primitives";
-import { Avatar } from "@/components/ui/Avatar";
 import { useAppStore } from "@/store/appStore";
-import { useI18n, type TranslationKey } from "@/i18n";
+import { useI18n } from "@/i18n";
 import { DuplicateScheduledPlanError, saveScheduledPlan } from "@/lib/scheduledPlanActions";
+import { saveScheduledPlanTemplate } from "@/lib/scheduledPlanTemplateActions";
+import type { ScheduledPlanTemplate } from "@/lib/scheduledPlanTemplates";
 import { parsePhoneEntries } from "@/lib/phoneEntries";
 import { PlanVoiceRecorder } from "./PlanVoiceRecorder";
-import { scheduledPlanHistoryAccounts, recipientKey, scheduledAudioMode, scheduledFolderChatIds, inspectScheduledPlanTargets, MAX_SCHEDULED_PLAN_ITEMS, validScheduledGap, MAX_PLAN_STEPS, type ScheduledPlan, type ScheduledPlanStep } from "@/lib/scheduledPlans";
+import {
+  buildFirstContactAccountSlots, buildInitialPlanFormState, buildTemplateDraftFromDialog,
+  handleScheduledDialogKeyDown, reorderPlanSteps, resolvePlanTemplateSelection,
+  startPlanMediaFileRead, validatePlanPreviewInputs,
+} from "./scheduledPlanDialogHelpers";
+import {
+  renderPlanDialogFooter, renderPlanReviewStepList, renderPlanStepsEditor, renderPlanTemplateSelectField, renderPrimaryMediaBox,
+} from "./scheduledPlanStepFields";
+import {
+  renderAdvancedTimingOptions, renderBlockedTargetsNotice, renderFirstContactAllocationFieldset,
+  renderPhoneMatchFilter, renderPlanNotesDetails, renderTargetCandidatesList,
+} from "./scheduledPlanTargetFields";
+import { scheduledPlanHistoryAccounts, recipientKey, scheduledFolderChatIds, inspectScheduledPlanTargets, MAX_SCHEDULED_PLAN_ITEMS, validScheduledGap, MAX_PLAN_STEPS, type ScheduledPlan, type ScheduledPlanStep } from "@/lib/scheduledPlans";
 
 function localTime() {
   const date = new Date(Date.now() + 5 * 60_000);
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-export function ScheduledPlanDialog({ chatIds, folderId, initialText = "", initialStartNow = false, onClose }: {
-  chatIds?: string[]; folderId?: string; initialText?: string; initialStartNow?: boolean; onClose: () => void;
+export function ScheduledPlanDialog({ chatIds, folderId, initialText = "", initialStartNow = false, initialTemplate, onClose }: {
+  chatIds?: string[]; folderId?: string; initialText?: string; initialStartNow?: boolean; initialTemplate?: ScheduledPlanTemplate; onClose: () => void;
 }) {
   const { t, locale } = useI18n();
+  const initialForm = useMemo(() => buildInitialPlanFormState(initialText, initialTemplate), [initialText, initialTemplate]);
   const settings = useAppStore(s => s.settings);
   const chats = useAppStore(s => s.chats);
   const contacts = useAppStore(s => s.contacts);
@@ -31,20 +46,20 @@ export function ScheduledPlanDialog({ chatIds, folderId, initialText = "", initi
   const [query, setQuery] = useState("");
   const [numberQuery, setNumberQuery] = useState("");
   const [templateQuery, setTemplateQuery] = useState("");
-  const [title, setTitle] = useState("");
-  const [text, setText] = useState(initialText);
-  const [media, setMedia] = useState<ScheduledPlan["media"]>();
-  const [steps,setSteps] = useState<ScheduledPlanStep[]>([]);
-  const [endAt,setEndAt] = useState("");
-  const [quiet,setQuiet] = useState(false);
-  const [quietStart,setQuietStart] = useState("22:00");
-  const [quietEnd,setQuietEnd] = useState("08:00");
-  const [nativeMedia,setNativeMedia] = useState(false);
-  const [audioMode,setAudioMode] = useState<NonNullable<ScheduledPlan["audioMode"]>>("voice");
+  const [title, setTitle] = useState(initialForm.title);
+  const [text, setText] = useState(initialForm.text);
+  const [media, setMedia] = useState<ScheduledPlan["media"]>(initialForm.media);
+  const [steps, setSteps] = useState<ScheduledPlanStep[]>(initialForm.steps);
+  const [endAt, setEndAt] = useState("");
+  const [quiet, setQuiet] = useState(initialForm.quiet);
+  const [quietStart, setQuietStart] = useState(initialForm.quietStart);
+  const [quietEnd, setQuietEnd] = useState(initialForm.quietEnd);
+  const [nativeMedia, setNativeMedia] = useState(initialForm.nativeMedia);
+  const [audioMode, setAudioMode] = useState<NonNullable<ScheduledPlan["audioMode"]>>(initialForm.audioMode);
   const [dueAt, setDueAt] = useState(localTime);
   const [startNow, setStartNow] = useState(initialStartNow);
-  const [gapSec, setGapSec] = useState(30);
-  const [gapMaxSec, setGapMaxSec] = useState<number>();
+  const [gapSec, setGapSec] = useState(initialForm.gapSec);
+  const [gapMaxSec, setGapMaxSec] = useState<number | undefined>(initialForm.gapMaxSec);
   const [page, setPage] = useState(0);
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -72,11 +87,7 @@ export function ScheduledPlanDialog({ chatIds, folderId, initialText = "", initi
   const selectedItems = candidates.filter(item => selected.has(item.chatId));
   const isFirstContact = (item: typeof selectedItems[number]) => !item.recipient.endsWith("@g.us") && !lastContacted.has(recipientKey("", item.recipient));
   const defaultAccountCount = selectedItems.filter(isFirstContact).length;
-  const slots = firstContactQuotas && (() => {
-    const quotas = settings.waAccounts.map(account => ({ id: account.id, count: firstContactQuotas[account.id] || 0 }));
-    return Array.from({ length: Math.min(defaultAccountCount, Math.max(0, ...quotas.map(account => account.count))) }, (_, round) =>
-      quotas.filter(account => account.count > round).map(account => account.id)).flat().slice(0, defaultAccountCount);
-  })();
+  const slots = firstContactQuotas && buildFirstContactAccountSlots(settings.waAccounts, firstContactQuotas, defaultAccountCount);
   let nextSlot = 0;
   const assigned = new Map(selectedItems.filter(isFirstContact).map(item => [item.chatId, slots ? slots[nextSlot++] : item.accountId]));
   const needsAllocation = !!slots && slots.length < defaultAccountCount;
@@ -102,28 +113,21 @@ export function ScheduledPlanDialog({ chatIds, folderId, initialText = "", initi
   }, []);
 
   return <div role="dialog" aria-modal="true" aria-labelledby="scheduled-plan-title" className="fixed inset-0 z-[10000] overflow-hidden bg-zinc-950"
-    onKeyDown={event => {
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); }
-      if (event.key === "Tab") {
-        const controls = Array.from(formRef.current?.querySelectorAll<HTMLElement>('input:not(:disabled):not([type="file"]),button:not(:disabled),textarea:not(:disabled),select:not(:disabled)') || []).filter(node => node.getClientRects().length > 0);
-        const first = controls[0], last = controls.at(-1);
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-      }
-    }}>
+    onKeyDown={(event) => handleScheduledDialogKeyDown(event, formRef.current, busy, onClose)}>
     <form ref={formRef} className="flex h-full w-full flex-col bg-zinc-900"
       onSubmit={event => {
         event.preventDefault(); if (busy || reading || recording) return;
         if (!review) {
           // Native date/number editors can commit their last segment on submit, after the last React change event.
-          const time = dueAtInput.current?.value || dueAt;
-          const gap = Number(gapInput.current?.value ?? gapSec);
-          const maxValue = gapMaxInput.current?.value ?? gapMaxSec;
-          const maxGap = maxValue === "" || maxValue === undefined ? undefined : Number(maxValue);
-          if ((!startNow && !(Date.parse(time) > Date.now())) || !validScheduledGap(gap, maxGap)) { setError(t("planQueue.invalidTime")); return; }
-          if (needsAllocation || !chosen.length || chosen.length > MAX_SCHEDULED_PLAN_ITEMS || !contentValid) return;
-          if (endAt && !(Date.parse(endAt)>Math.max(Date.now(),startNow?Date.now():Date.parse(time)))) {setError(t("planQueue.invalidDeadline"));return;}
-          setDueAt(time); setGapSec(gap); setGapMaxSec(maxGap); setReview(true); setQuery(""); setPage(0); setError("");if(contentRef.current)contentRef.current.scrollTop=0; return;
+          const preview = validatePlanPreviewInputs({
+            dueAtValue: dueAtInput.current?.value || dueAt,
+            gapValue: Number(gapInput.current?.value ?? gapSec),
+            gapMaxRaw: gapMaxInput.current?.value ?? gapMaxSec,
+            startNow, endAt, needsAllocation, chosenCount: chosen.length, contentValid,
+          });
+          if (!preview.ok) { if (preview.errorKey) setError(t(preview.errorKey)); return; }
+          setDueAt(preview.dueAt); setGapSec(preview.gapSec); setGapMaxSec(preview.gapMaxSec);
+          setReview(true); setQuery(""); setPage(0); setError(""); if (contentRef.current) contentRef.current.scrollTop = 0; return;
         }
         if (valid) void save();
       }}>
@@ -135,112 +139,80 @@ export function ScheduledPlanDialog({ chatIds, folderId, initialText = "", initi
         <div ref={contentRef} className="min-w-0 space-y-3 md:overflow-y-auto md:pr-1">
           {!review ? <fieldset disabled={recording || busy} className="space-y-3">
             <label className="block space-y-1 text-xs text-zinc-400"><span>{t("planQueue.name")}</span><Input maxLength={80} value={title} onChange={event => setTitle(event.target.value)} /></label>
-            <label className="block space-y-1 text-xs text-zinc-400"><span>{t("planQueue.template")}</span><Input placeholder={t("planQueue.searchTemplates")} value={templateQuery} onChange={event => setTemplateQuery(event.target.value)} />
-              <select aria-label={t("planQueue.template")} className="ui-control w-full px-2" value="" onChange={event => {
-                if (event.target.value.startsWith("plan:")) {
-                  const plan=settings.scheduledPlans.find(p=>p.id===event.target.value.slice(5));
-                  if(plan){cancelMediaRead();setTitle(plan.title);setText(plan.text);setMedia(plan.media);setSteps((plan.steps||[]).map(s=>({...s})));setNativeMedia(!!plan.nativeMedia);setAudioMode(scheduledAudioMode(plan));} return;
-                }
-                const template = settings.quickReplies.find(item => item.id === event.target.value);
-                if (template) { cancelMediaRead(); setTitle(template.title); setText(template.body); setMedia(template.media ? { ...template.media } : undefined);setSteps([]); }
-              }}>
-                <option value="">{t("planQueue.pickTemplate")}</option>
-                <optgroup label={t("planQueue.template")}>
-                  {settings.quickReplies.filter(item => `${item.title}\n${item.body}`.toLocaleLowerCase().includes(templateQuery.toLocaleLowerCase())).map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
-                </optgroup>
-                <optgroup label={t("planQueue.sequenceTemplate")}>
-                  {(settings.scheduledPlans||[]).filter(p=>!p.mediaUnavailable&&p.title.toLocaleLowerCase().includes(templateQuery.toLocaleLowerCase())).map(plan=><option key={plan.id} value={"plan:"+plan.id}>{t("planQueue.templatePlanOption",{
-                    title:plan.title,
-                    created:new Date(plan.createdAt).toLocaleString(locale,{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}),
-                    count:plan.items.length,
-                    status:t(`planQueue.status.${plan.status}` as TranslationKey),
-                  })}</option>)}
-                </optgroup>
-              </select>
-              <span className="block text-2xs text-zinc-500">{t("planQueue.templateReuseHint")}</span>
-            </label>
+            {renderPlanTemplateSelectField({
+              t, locale, templateQuery, onTemplateQueryChange: setTemplateQuery,
+              savedTemplates: settings.scheduledPlanTemplates || [],
+              quickReplies: settings.quickReplies,
+              savedPlans: settings.scheduledPlans || [],
+              onSelectValue: applyTemplateOption,
+            })}
             {hasAudio&&<label className="flex items-center justify-between gap-2 text-xs text-zinc-400">{t("planQueue.audioMode")}<select className="ui-control px-2" aria-label={t("planQueue.audioMode")} value={audioMode} onChange={event=>setAudioMode(event.target.value as NonNullable<ScheduledPlan["audioMode"]>)}>{(["voice","audio","file"] as const).map(mode=><option key={mode} value={mode}>{t(`planQueue.audioMode.${mode}`)}</option>)}</select></label>}
             <label className="block space-y-1 text-xs text-zinc-400"><span>{t("scheduled.message")} · {text.length}/4000</span><Textarea rows={4} maxLength={4000} value={text} onChange={event => setText(event.target.value)} /></label>
           </fieldset> : <><h3 className="font-medium text-zinc-100">{title || t("planQueue.create")}</h3>{sequence.length===1&&<p className="whitespace-pre-wrap break-words text-sm text-zinc-300">{text}</p>}</>}
-          {media && (!review||sequence.length===1) && <div className="space-y-2 rounded-lg border border-zinc-700 p-3">
-            {media.kind === "image" ? <img src={media.dataUrl} alt={media.fileName} className="max-h-32 w-full object-contain" /> : media.kind === "audio" ? <audio controls src={media.dataUrl} className="w-full" /> : media.kind === "video" ? <video controls src={media.dataUrl} className="max-h-32 w-full" /> : null}
-            <p className="break-all text-xs text-zinc-400">{media.fileName}</p>
-            {!review && <Button size="sm" disabled={recording} onClick={() => { cancelMediaRead(); setMedia(undefined); }}>{t("settingsQuickReplies.removeMedia")}</Button>}
-          </div>}
+          {media && (!review || sequence.length === 1) && renderPrimaryMediaBox({
+            t, media, review, recording,
+            onRemove: () => { cancelMediaRead(); setMedia(undefined); },
+          })}
           {!review && <><input ref={fileInput} type="file" className="hidden" aria-label={t("settingsQuickReplies.addMedia")} onChange={event => {
             const file = event.target.files?.[0]; event.currentTarget.value = ""; if (file) readMedia(file);
           }} /><div className="flex flex-wrap items-start gap-2"><Button size="sm" disabled={reading || recording} onClick={() => {fileStep.current=0;fileInput.current?.click();}}>{t(reading ? "quickLibrary.readingMedia" : "settingsQuickReplies.addMedia")}</Button>{!media && <PlanVoiceRecorder disabled={busy || reading || recording} onBusyChange={setRecording} onRecorded={attachment => { setMedia(attachment); setAudioMode("voice"); }} />}</div></>}
           {!review && !!steps.length && <details className="text-xs text-zinc-500"><summary className="cursor-pointer" aria-label={t("planQueue.stepTools", { number: 1 })}>•••</summary><Button size="sm" disabled={recording} onClick={()=>moveStep(0,1)}>{t("planQueue.moveDown")}</Button></details>}
-          {!review && steps.map((step,index)=><div key={index} className="space-y-2 rounded-lg border border-zinc-700 p-3">
-            <p className="text-xs text-brand">{t("planQueue.stepNumber",{number:index+2})}</p>
-            <select disabled={recording} aria-label={t("planQueue.stepTemplate",{number:index+2})} className="ui-control w-full px-2" value="" onChange={e=>{const q=settings.quickReplies.find(q=>q.id===e.target.value);if(q){cancelMediaRead();setSteps(list=>list.map((s,i)=>i===index?{...s,text:q.body,media:q.media}:s));}}}>
-              <option value="">{t("planQueue.pickTemplate")}</option>{settings.quickReplies.filter(q=>`${q.title}\n${q.body}`.toLocaleLowerCase().includes(templateQuery.toLocaleLowerCase())).map(q=><option key={q.id} value={q.id}>{q.title}</option>)}
-            </select>
-            <Textarea disabled={recording} rows={3} maxLength={4000} aria-label={t("planQueue.stepText",{number:index+2})} value={step.text} onChange={e=>setSteps(list=>list.map((s,i)=>i===index?{...s,text:e.target.value}:s))} />
-            {step.media&&<><p className="break-all text-xs text-zinc-400">{step.media.fileName}</p>{step.media.kind==="image"&&<img src={step.media.dataUrl} alt={step.media.fileName} className="max-h-24 object-contain"/>}{step.media.kind==="audio"&&<audio controls src={step.media.dataUrl} aria-label={t("voice.previewAudio")} className="w-full"/>}<Button size="sm" disabled={recording} onClick={()=>{cancelMediaRead();setSteps(list=>list.map((s,i)=>i===index?{...s,media:undefined}:s));}}>{t("settingsQuickReplies.removeMedia")}</Button></>}
-            {!step.media && <PlanVoiceRecorder disabled={busy || reading || recording} onBusyChange={setRecording} onRecorded={attachment => { setSteps(list=>list.map((value,i)=>i===index?{...value,media:attachment}:value)); setAudioMode("voice"); }} />}
-            <label className="block space-y-1 text-xs text-zinc-400"><span>{t("planQueue.gap")}</span><Input type="number" min={20} max={3600} disabled={recording} aria-label={t("planQueue.stepGap",{number:index+2})} value={step.gapSec??gapSec} onInput={e=>{const value=Number(e.currentTarget.value);setSteps(list=>list.map((s,i)=>i===index?{...s,gapSec:value}:s));}}/></label>
-            <details className="text-xs text-zinc-500"><summary className="cursor-pointer py-1" aria-label={t("planQueue.stepTools", { number: index + 2 })}>•••</summary>            <div className="flex flex-wrap gap-2"><Button size="sm" disabled={reading || recording} onClick={()=>{fileStep.current=index+1;fileInput.current?.click();}}>{t("settingsQuickReplies.addMedia")}</Button><Button size="sm" disabled={recording} onClick={()=>moveStep(index+1,-1)}>{t("planQueue.moveUp")}</Button><Button size="sm" disabled={recording || index===steps.length-1} onClick={()=>moveStep(index+1,1)}>{t("planQueue.moveDown")}</Button><Button size="sm" disabled={recording} onClick={()=>{cancelMediaRead();setSteps(list=>list.filter((_,i)=>i!==index));}}>{t("common.delete")}</Button></div></details>
-          </div>)}
-          {!review&&<><Button size="sm" disabled={steps.length>=MAX_PLAN_STEPS-1||reading||recording} onClick={()=>setSteps(list=>[...list,{text:""}])}>{t("planQueue.addStep")}</Button>{hasVideo&&<label className="flex items-center gap-2 text-xs text-zinc-400"><input type="checkbox" checked={nativeMedia} onChange={e=>setNativeMedia(e.target.checked)}/>{t("planQueue.nativeVideo")}</label>}</>}
-          {review&&sequence.length>1&&<div className="space-y-2 rounded border border-zinc-700 p-3">{sequence.map((s,index)=><div key={index} className="border-b border-zinc-800 py-2 text-sm"><p className="text-brand">{t("planQueue.stepNumber",{number:index+1})} · {s.gapSec??pace}s</p><p className="whitespace-pre-wrap">{s.text}</p>{s.media&&<><p>{s.media.fileName}</p>{s.media.kind==="image"?<img src={s.media.dataUrl} alt={s.media.fileName} className="max-h-32 object-contain"/>:s.media.kind==="audio"?<audio src={s.media.dataUrl} controls className="w-full"/>:s.media.kind==="video"?<video src={s.media.dataUrl} controls className="max-h-32 w-full"/>:null}</>}</div>)}</div>}
+          {!review && renderPlanStepsEditor({
+            t, steps, quickReplies: settings.quickReplies, templateQuery, gapSec, hasVideo, nativeMedia, busy, reading, recording,
+            onCancelMediaRead: cancelMediaRead,
+            onStepsChange: setSteps,
+            onAttachMedia: (stepNumber) => { fileStep.current = stepNumber; fileInput.current?.click(); },
+            onAudioModeVoice: () => setAudioMode("voice"),
+            onMoveStep: moveStep,
+            onAddStep: () => setSteps(list => [...list, { text: "" }]),
+            onNativeMediaChange: setNativeMedia,
+            onRecordingBusyChange: setRecording,
+          })}
+          {review&&sequence.length>1&&renderPlanReviewStepList(t,sequence,pace)}
 
         </div>
         <aside className="flex min-h-0 min-w-0 flex-col gap-3 md:overflow-y-auto">
           <h3 className="text-sm font-medium text-zinc-200">{t("planQueue.targets", { count: chosen.length })} {folder ? "· " + folder.name : ""}</h3>
-          {!!blocked.length && <details open={!review} className="shrink-0 rounded bg-amber-500/10 p-2 text-xs text-amber-400">
-            <summary className="cursor-pointer">{t("planQueue.blockedTargets", { count: blocked.length })}</summary>
-            {!review && !!unconfirmed.length && defaultAccountId && <Button type="button" size="sm" onClick={() => {
+          {renderBlockedTargetsNotice({
+            t, review, blocked, unconfirmedCount: unconfirmed.length, defaultAccountId,
+            onConfirmAllFirstContacts: () => {
               const ids = unconfirmed.map(item => item.chatId);
               setConfirmedFirstContacts(previous => new Set([...previous, ...ids]));
               setSelected(previous => new Set([...previous, ...ids]));
-            }}>{t("planQueue.confirmFirstContacts", { count: unconfirmed.length })}</Button>}
-            <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto">
-              {blocked.map(item => <li key={item.chatId} className="break-words">{item.name} · {t(`planQueue.blocked.${item.reason}`)}</li>)}
-            </ul>
-          </details>}
+            },
+          })}
           {!firstContactQuotas && <label className="block space-y-1 text-xs text-zinc-400"><span>{t("planQueue.newContactAccount")}</span><select className="ui-control w-full px-2" value={defaultAccountId} onChange={event => setDefaultAccountId(event.target.value)}>{settings.waAccounts.map(account => <option key={account.id} value={account.id}>{account.label || account.id}</option>)}</select><span className="block">{t("planQueue.accountRoutingHint")}</span></label>}
-          {!review && <fieldset className="space-y-2 text-xs">
-            <label className="flex items-center gap-2"><input type="checkbox" checked={!!firstContactQuotas} onChange={event => setFirstContactQuotas(event.target.checked ? {} : undefined)} />{t("allocation.title")}</label>
-            {firstContactQuotas && <div className="grid gap-2 sm:grid-cols-2">
-              {settings.waAccounts.map(account => <label key={account.id} className="flex items-center gap-2">
-                <span>{account.label || account.id}</span>
-                <input type="number" className="ui-control w-20 px-2" min={0} max={MAX_SCHEDULED_PLAN_ITEMS}
-                  aria-label={t("allocation.quota", { name: account.label || account.id })} value={firstContactQuotas[account.id] ?? ""}
-                  onChange={event => setFirstContactQuotas({ ...firstContactQuotas, [account.id]: Math.max(0, Math.min(MAX_SCHEDULED_PLAN_ITEMS, Math.trunc(Number(event.target.value) || 0))) })} />
-              </label>)}
-            </div>}
-            {needsAllocation && <p role="status" className="text-amber-500">{t("allocation.summary", { assigned: slots!.length, eligible: defaultAccountCount, existing: selectedItems.length - defaultAccountCount })}</p>}
-          </fieldset>}
+          {!review && renderFirstContactAllocationFieldset({
+            t, waAccounts: settings.waAccounts, firstContactQuotas, needsAllocation,
+            slotsLength: slots?.length || 0, eligibleCount: defaultAccountCount,
+            existingCount: selectedItems.length - defaultAccountCount,
+            onToggleQuotas: (checked) => setFirstContactQuotas(checked ? {} : undefined),
+            onChangeQuota: (id, value) => setFirstContactQuotas({ ...firstContactQuotas, [id]: value }),
+          })}
           <p className="text-xs text-zinc-500">{t("planQueue.accountRoutingSummary", { contacted: chosen.length - defaultAccountCount, new: defaultAccountCount })}</p>
           {folderId && !review && <label className="flex items-center gap-2 text-xs text-zinc-400"><input type="checkbox" aria-label={t("planQueue.includeChildren")} checked={includeChildren} onChange={event => {
             const include = event.target.checked; setIncludeChildren(include); setSelected(new Set(scheduledFolderChatIds(settings, folderId, include))); setPage(0);
           }} />{t("planQueue.includeChildren")}</label>}
           <Input aria-label={t("planQueue.searchTargets")} placeholder={t("planQueue.searchTargets")} value={query} onChange={event => { setQuery(event.target.value); setPage(0); }} />
-          {!review && <details>
-            <summary className="cursor-pointer text-xs text-zinc-500 hover:text-zinc-300">{t("planQueue.phoneSelection")} · {t("planQueue.phoneMatchCount", { count: numberMatchIds.size })}</summary>
-            <div className="mt-2 space-y-1">
-              <Textarea rows={2} aria-label={t("planQueue.phoneNumbers")} placeholder={t("planQueue.phoneNumbers")} value={numberQuery} onChange={event => setNumberQuery(event.target.value)} />
-              <p className="text-2xs text-zinc-500">{t("planQueue.phoneMatchHint")}</p>
-              <div className="flex flex-wrap gap-1">
-                <Button variant="ghost" size="xs" className="text-brand" disabled={!numberMatchIds.size} onClick={() => setSelected(previous => new Set([...previous, ...numberMatchIds]))}>{t("planQueue.addPhoneMatches")}</Button>
-                <Button variant="ghost" size="xs" className="text-brand" disabled={!numberMatchIds.size} onClick={() => setSelected(new Set(numberMatchIds))}>{t("planQueue.onlyPhoneMatches")}</Button>
-                <Button variant="ghost" size="xs" className="text-brand" disabled={!numberMatchIds.size} onClick={() => setSelected(previous => new Set([...previous].filter(id => !numberMatchIds.has(id))))}>{t("planQueue.removePhoneMatches")}</Button>
-              </div>
-            </div>
-          </details>}
+          {!review && renderPhoneMatchFilter({
+            t, numberQuery, matchCount: numberMatchIds.size,
+            onNumberQueryChange: setNumberQuery,
+            onAddMatches: () => setSelected(previous => new Set([...previous, ...numberMatchIds])),
+            onOnlyMatches: () => setSelected(new Set(numberMatchIds)),
+            onRemoveMatches: () => setSelected(previous => new Set([...previous].filter(id => !numberMatchIds.has(id)))),
+          })}
           {!review && !!pageItems.length && <label className="flex items-center gap-2 text-xs text-zinc-400"><input type="checkbox" checked={pageItems.every(item => selected.has(item.chatId))} onChange={event => {
             const next = new Set(selected); pageItems.forEach(item => event.target.checked ? next.add(item.chatId) : next.delete(item.chatId)); setSelected(next);
           }} />{t("quickLibrary.selectPage")}</label>}
-          <div className="min-h-24 max-h-64 flex-1 space-y-1 overflow-y-auto md:max-h-none">
-            {pageItems.map((item, index) => { const contact = contactsById.get(item.contactId); return <label key={item.id} className="flex items-start gap-2 rounded p-2 hover:bg-zinc-800">
-              {!review && <input type="checkbox" className="mt-1" checked={selected.has(item.chatId)} onChange={event => { const next = new Set(selected); event.target.checked ? next.add(item.chatId) : next.delete(item.chatId); setSelected(next); }} />}
-              <Avatar name={item.contactName} seed={item.contactId} src={contact?.avatarFullUrl || contact?.avatarUrl} size="sm" />
-              <span className="min-w-0"><span className="block truncate text-sm text-zinc-200">{currentPage * 50 + index + 1}. {item.contactName}</span><span className="block truncate text-xs text-zinc-500">{slots && isFirstContact(item) ? settings.waAccounts.find(account => account.id === assigned.get(item.chatId))?.label || assigned.get(item.chatId) || "—" : settings.waAccounts.find(account => account.id === item.accountId)?.label || item.accountId} · {item.recipient}</span></span>
-            </label>; })}
-            {!pageItems.length && <p className="p-4 text-xs text-zinc-500">{t("planQueue.noTargets")}</p>}
-          </div>
-          {visible.length > 50 && <div className="flex items-center justify-between text-xs text-zinc-500"><Button size="sm" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>‹</Button><span>{currentPage + 1}/{Math.max(1, Math.ceil(visible.length / 50))}</span><Button size="sm" disabled={(currentPage + 1) * 50 >= visible.length} onClick={() => setPage(currentPage + 1)}>›</Button></div>}
+          {renderTargetCandidatesList({
+            t, review, pageItems, currentPage, totalVisible: visible.length, selected, contactsById,
+            resolveAccountLabel: (item) => {
+              const id = slots && isFirstContact(item) ? assigned.get(item.chatId) : item.accountId;
+              return settings.waAccounts.find(account => account.id === id)?.label || id || "—";
+            },
+            onToggleTarget: (chatId, checked) => { const next = new Set(selected); if (checked) next.add(chatId); else next.delete(chatId); setSelected(next); },
+            onPageChange: setPage,
+          })}
           <section aria-label={t("planQueue.arrangement")} className="shrink-0 space-y-3 border-t border-zinc-800 pt-3">
           {!review ? <div className="grid grid-cols-2 gap-3">
             <div className="col-span-2 flex flex-wrap gap-2">
@@ -251,26 +223,50 @@ export function ScheduledPlanDialog({ chatIds, folderId, initialText = "", initi
             <label className="block space-y-1 text-xs text-zinc-400"><span>{t("planQueue.gap")}</span><Input ref={gapInput} type="number" min={20} max={3600} required value={gapSec} onInput={event => setGapSec(Number(event.currentTarget.value))} /></label>
             <label className="block space-y-1 text-xs text-zinc-400"><span>{t("planQueue.gapMax")}</span><Input ref={gapMaxInput} type="number" min={gapSec} max={3600} placeholder={String(gapSec)} value={gapMaxSec ?? ""} onInput={event => setGapMaxSec(event.currentTarget.value === "" ? undefined : Number(event.currentTarget.value))} /></label>
           </div> : <p className="text-sm text-brand">{startNow ? t("planQueue.queueNow") : new Date(dueAt).toLocaleString(locale, { timeZone }) + " · " + timeZone}<br />{pace === String(gapSec) ? t(sequence.length>1?"planQueue.defaultPace":"planQueue.pace", { seconds: gapSec }) : t("planQueue.paceRange", { range: pace })}</p>}
-          {!review?<details className="border-t border-zinc-800 pt-2.5"><summary className="cursor-pointer text-xs text-zinc-500">{t("planQueue.advanced")}{(endAt || quiet) && <span className="ml-1 text-brand">· {[!!endAt, quiet].filter(Boolean).length}</span>}</summary><div className="mt-2 space-y-2 text-xs text-zinc-400"><label className="block">{t("planQueue.deadline")}<Input type="datetime-local" value={endAt} onInput={e=>setEndAt(e.currentTarget.value)}/></label><label className="flex gap-2"><input type="checkbox" checked={quiet} onChange={e=>setQuiet(e.target.checked)}/>{t("planQueue.quietHours")}</label>{quiet&&<div className="flex gap-2"><Input type="time" aria-label={t("planQueue.quietStart")} value={quietStart} onInput={e=>setQuietStart(e.currentTarget.value)}/><Input type="time" aria-label={t("planQueue.quietEnd")} value={quietEnd} onInput={e=>setQuietEnd(e.currentTarget.value)}/></div>}</div></details>:<p className="text-xs text-zinc-400">{endAt&&t("planQueue.deadline")+": "+new Date(endAt).toLocaleString(locale)} {quiet&&`${quietStart}–${quietEnd} · ${timeZone}`}</p>}
+          {renderAdvancedTimingOptions({
+            t, locale, review, endAt, quiet, quietStart, quietEnd, timeZone,
+            onEndAtChange: setEndAt, onQuietToggle: setQuiet,
+            onQuietStartChange: setQuietStart, onQuietEndChange: setQuietEnd,
+          })}
 
-            {review && hasAudio && <p className="text-xs text-zinc-400">{t("planQueue.audioMode")} · {t(`planQueue.audioMode.${audioMode}`)}</p>}
-            <details className="text-xs text-zinc-500"><summary className="cursor-pointer">{t("planQueue.notes")}</summary><div className="mt-2 space-y-2">
-              <p>{t(nativeMedia || hasAudio && audioMode !== "file" ? "planQueue.nativeHint" : "planQueue.mediaHint")}</p>
-              {hasAudio && audioMode === "voice" && <p>{t("planQueue.voiceLimit")}</p>}
-              <p>{t("planQueue.snapshot")}</p>
-              {startNow && <p>{t("planQueue.queueNowHint")}</p>}
-              <p>{timeZone} · {t("planQueue.rules")}</p>
-            </div></details>
+            {renderPlanNotesDetails({ t, review, nativeMedia, hasAudio, audioMode, startNow, timeZone })}
           </section>
           {chosen.length > 1000 && <p role="alert" className="text-xs text-rose-400">{t("planQueue.capacity")}</p>}
         </aside>
       </div>
-      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 p-4">
-        <div className="min-w-0 flex-1 basis-full text-xs sm:basis-auto"><p className="text-zinc-500">{t("planQueue.summary", { recipients: chosen.length, steps: sequence.length, messages: chosen.length * sequence.length })}</p>{error && <p role="alert" className="mt-1 text-rose-400">{error}</p>}</div>
-        <div className="flex shrink-0 gap-2">{review && <Button disabled={busy} onClick={() => {setReview(false);setDuplicateIds([]);setError("");}}>{t("planQueue.back")}</Button>}<Button type="submit" variant="primary" disabled={!valid || busy || reading || recording}>{t(busy ? "common.saving" : duplicateIds.length ? "planQueue.confirmDuplicate" : review ? startNow ? "planQueue.confirmBulk" : "planQueue.confirm" : "planQueue.preview")}</Button></div>
-      </footer>
+      {renderPlanDialogFooter({
+        t, recipientCount: chosen.length, stepCount: sequence.length, error, review, startNow, valid, contentValid,
+        busy, reading, recording, hasDuplicateIds: duplicateIds.length > 0, bookmarkIcon: <Bookmark className="h-3.5 w-3.5" />,
+        onSaveTemplate: () => void saveAsTemplate(),
+        onBack: () => { setReview(false); setDuplicateIds([]); setError(""); },
+      })}
     </form>
   </div>;
+
+  function applyTemplateOption(value: string) {
+    const patch = resolvePlanTemplateSelection(value, { templates: settings.scheduledPlanTemplates || [], plans: settings.scheduledPlans || [], quickReplies: settings.quickReplies });
+    if (!patch) return;
+    cancelMediaRead();
+    if (patch.title !== undefined) setTitle(patch.title);
+    if (patch.text !== undefined) setText(patch.text);
+    setMedia(patch.media);
+    if (patch.steps !== undefined) setSteps(patch.steps);
+    if (patch.nativeMedia !== undefined) setNativeMedia(patch.nativeMedia);
+    if (patch.audioMode !== undefined) setAudioMode(patch.audioMode);
+    if (patch.hasGap && patch.gapSec !== undefined) setGapSec(patch.gapSec);
+    if ("gapMaxSec" in patch) setGapMaxSec(patch.gapMaxSec);
+    if (patch.hasQuiet) { setQuiet(true); setQuietStart(patch.quietStart || "22:00"); setQuietEnd(patch.quietEnd || "08:00"); }
+  }
+
+  async function saveAsTemplate() {
+    if (!contentValid || busy || reading || recording) return;
+    setBusy(true); setError("");
+    try {
+      await saveScheduledPlanTemplate(buildTemplateDraftFromDialog({ title, fallbackTitle: t("planQueue.create"), text, media, steps, gapSec, gapMaxSec, quiet, quietStart, quietEnd, nativeMedia, audioMode }));
+      pushToast(t("planTemplates.saved"), "success");
+    } catch (err) { setError(err instanceof Error ? err.message : t("planQueue.failed")); }
+    finally { setBusy(false); }
+  }
 
   async function save() {
     setBusy(true); setError("");
@@ -290,22 +286,16 @@ export function ScheduledPlanDialog({ chatIds, folderId, initialText = "", initi
 
   function readMedia(file: File) {
     if (recording) return;
-    if (file.size > 8 * 1024 * 1024) { setError(t("settingsQuickReplies.mediaTooLarge")); return; }
-    setReading(true); setError("");
-    const targetStep=fileStep.current;
-    const reader = new FileReader(); readerRef.current = reader;
-    reader.onload = () => { if (readerRef.current !== reader) return;const attachment:ScheduledPlan["media"]={ dataUrl: String(reader.result), fileName: file.name.slice(0, 180), mimeType: file.type || "application/octet-stream", size: file.size,
-      kind: file.type.startsWith("image/") ? "image" : file.type.startsWith("audio/") ? "audio" : file.type.startsWith("video/") ? "video" : "file" }; if(targetStep===0)setMedia(attachment);else setSteps(list=>list.map((s,i)=>i===targetStep-1?{...s,media:attachment}:s));setReading(false); };
-    reader.onerror = () => { if (readerRef.current !== reader) return; setError(t("settingsQuickReplies.mediaReadFailed")); setReading(false); };
-    reader.readAsDataURL(file);
+    startPlanMediaFileRead({
+      file, targetStep: fileStep.current, readerRef, sizeErrorMessage: t("settingsQuickReplies.mediaTooLarge"), readErrorMessage: t("settingsQuickReplies.mediaReadFailed"),
+      onStart: () => { setReading(true); setError(""); }, onError: (msg) => { setError(msg); setReading(false); },
+      onLoaded: (stepTarget, attachment) => { if (stepTarget === 0) setMedia(attachment); else setSteps(list => list.map((s, i) => i === stepTarget - 1 ? { ...s, media: attachment } : s)); setReading(false); },
+    });
   }
-  function cancelMediaRead() {
-    const reader = readerRef.current; readerRef.current = null; reader?.abort(); setReading(false);
-  }
-  function moveStep(index:number,delta:number){
+  function moveStep(index: number, delta: number) {
     if (recording) return;
-    cancelMediaRead();const list:ScheduledPlanStep[]=[{text,media,gapSec},...steps.map(s=>({...s,gapSec:s.gapSec??gapSec}))];const other=index+delta;
-    if(other<0||other>=list.length)return;[list[index],list[other]]=[list[other],list[index]];
-    setText(list[0].text);setMedia(list[0].media);setGapSec(list[0].gapSec||gapSec);setSteps(list.slice(1));
+    cancelMediaRead(); const next = reorderPlanSteps(text, media, gapSec, steps, index, delta);
+    if (!next) return; setText(next.text); setMedia(next.media); setGapSec(next.gapSec); setSteps(next.steps);
   }
+  function cancelMediaRead() { readerRef.current?.abort(); readerRef.current = null; setReading(false); }
 }

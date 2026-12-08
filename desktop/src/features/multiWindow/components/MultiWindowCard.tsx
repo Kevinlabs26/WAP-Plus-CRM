@@ -481,7 +481,7 @@ export function MultiWindowCard({
         onEditLatest={editLatestMessage}
         onBeginVoice={sendChannel !== "android_bridge" && !editingId && !replyTo ? () => void voice.beginVoice() : undefined}
         voice={voice.recording || voice.preview ? {
-          seconds: voice.recordSec, paused: voice.voicePaused, sending: mediaSending, readLevel: voice.readVoiceLevel,
+          readDurationSec: voice.readVoiceDuration, paused: voice.voicePaused, sending: mediaSending, readLevel: voice.readVoiceLevel,
           onDelete: () => void voice.endVoice(false), onTogglePause: voice.toggleVoicePause, onSend: () => void voice.endVoice(true),
           onPreview: () => void voice.preparePreview(), previewUrl: voice.preview?.dataUrl,
         } : undefined}

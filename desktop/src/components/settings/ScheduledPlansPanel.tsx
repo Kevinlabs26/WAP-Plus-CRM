@@ -1,10 +1,12 @@
-import { MessageSquareText, Trash2, Users } from "lucide-react";
+import { Bookmark, MessageSquareText, Trash2, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Button, Input } from "@/components/ui/primitives";
 import { Avatar } from "@/components/ui/Avatar";
 import { useAppStore } from "@/store/appStore";
 import { useI18n, type TranslationKey } from "@/i18n";
 import { cancelScheduledPlan, prioritizeBatchTask, updateScheduledPlan } from "@/lib/scheduledPlanActions";
+import { saveScheduledPlanTemplate } from "@/lib/scheduledPlanTemplateActions";
+import { buildTemplateDraftFromPlan } from "@/lib/scheduledPlanTemplates";
 import { batchTaskOrder, nextBatchTask, planSteps, reconcileScheduledPlanReceipt, scheduledPlanOrder, scheduledPlanMatchesFilter, type ScheduledPlan, type ScheduledPlanFilter } from "@/lib/scheduledPlans";
 import { estimatePlanMinutes, planItemReceipt } from "@/lib/scheduledPlanProgress";
 import { sendRuntimeFromSettings } from "@/channels";
@@ -64,6 +66,7 @@ export function ScheduledPlansPanel({ filter, onFilterChange: setFilter }: { fil
             <div className="min-w-0"><h4 className="font-medium text-zinc-100">{plan.title}</h4><p className="mt-1 text-xs text-zinc-500">{new Date(plan.dueAt).toLocaleString(locale, { timeZone: plan.timeZone || undefined })} · {plan.timeZone} · {plan.gapMaxSec && plan.gapMaxSec > plan.gapSec ? t("planQueue.paceRange", { range: plan.gapSec + "–" + plan.gapMaxSec }) : t(plan.steps?.length?"planQueue.defaultPace":"planQueue.pace", { seconds: plan.gapSec })}</p></div>
           <div className="flex shrink-0 items-center gap-1">
             <span className="rounded bg-zinc-800 px-2 py-1 text-xs text-brand">{t(`planQueue.status.${plan.status}` as TranslationKey)}</span>
+            {!plan.mediaUnavailable && <Button size="xs" variant="ghost" className="!min-h-7 !px-2 inline-flex items-center gap-1" aria-label={t("planTemplates.saveFromPlan")} title={t("planTemplates.saveFromPlan")} disabled={busy} onClick={() => void savePlanTemplate(plan)}><Bookmark className="h-3.5 w-3.5" /><span className="text-2xs">{t("planTemplates.saveFromPlan")}</span></Button>}
             {!!plan.items.length&&<Button size="xs" variant="ghost" className="!min-h-7 !px-2" aria-label={t("planQueue.details")} title={t("planQueue.details")} aria-expanded={expanded===plan.id} aria-controls={`scheduled-recipients-${plan.id}`} onClick={() => { setExpanded(expanded === plan.id ? null : plan.id); setItemPage(0); }}><Users className="h-3.5 w-3.5" /><span className="text-2xs tabular-nums">{plan.items.length}</span></Button>}
             {["done", "cancelled"].includes(plan.status) && !active && (Date.parse(plan.cooldownUntil || "") || 0) <= now && <Button size="xs" variant="ghost" className="!min-h-7 !px-2 text-rose-300 hover:text-rose-200" aria-label={t("settingsScheduled.deleteRecord")} title={t("settingsScheduled.deleteRecord")} disabled={busy} onClick={() => void remove(plan)}><Trash2 className="h-3.5 w-3.5" /></Button>}
           </div>
@@ -158,6 +161,12 @@ export function ScheduledPlansPanel({ filter, onFilterChange: setFilter }: { fil
         return {...item,status:"pending",messageId:undefined,error:undefined};
       }) });
       setFilter("active");
+    });
+  }
+  async function savePlanTemplate(plan: ScheduledPlan) {
+    await run(async () => {
+      await saveScheduledPlanTemplate(buildTemplateDraftFromPlan(plan));
+      useAppStore.getState().pushToast(t("planTemplates.saved"), "success");
     });
   }
   async function remove(plan: ScheduledPlan) {

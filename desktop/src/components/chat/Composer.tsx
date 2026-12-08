@@ -103,7 +103,7 @@ type Props = {
   setReplyTo: (v: ComposerReplyTo | null) => void;
   recording: boolean;
   voicePaused: boolean;
-  recordSec: number;
+  readVoiceDuration?: () => number;
   onSend: () => void | Promise<void>;
   onSendQuickReply: (reply: AppSettings["quickReplies"][number], body: string) => boolean | void | Promise<boolean | void>;
   /** ↑ 空输入框时编辑最近一条自己发送的文字消息。 */
@@ -159,7 +159,7 @@ function ComposerInner({
   setReplyTo,
   recording,
   voicePaused,
-  recordSec,
+  readVoiceDuration,
   onSend,
   onSendQuickReply,
   onEditLatest,
@@ -1144,7 +1144,7 @@ function ComposerInner({
       )}
       {recording && (
         <VoiceRecordingControls
-          seconds={recordSec}
+          readDurationSec={readVoiceDuration}
           paused={voicePaused}
           sending={sending}
           readLevel={readVoiceLevel}
@@ -1732,7 +1732,7 @@ function ComposerInner({
           backTranslating={backTranslating}
           onBackTranslate={() => void handleBackTranslate()}
           recording={recording}
-          recordSec={recordSec}
+          recordSec={0}
         />
         {voiceInputOpen && (
           <div className="order-first flex items-center gap-2 border-b border-zinc-800/90 bg-zinc-950/40 px-3 py-1.5">

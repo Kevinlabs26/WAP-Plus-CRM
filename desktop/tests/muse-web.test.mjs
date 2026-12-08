@@ -265,7 +265,7 @@ test('handoff context can accompany the full original prompt without truncating 
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const bundled=await build({stdin:{contents:`export {generateSuggestions} from './src/lib/aiSuggest.ts';export {extractChatSheetFields} from './src/lib/aiCustomerCard.ts';export {defaultSettings} from './src/store/settingsDefaults.ts';`,resolveDir:root},bundle:true,write:false,format:'esm',platform:'node',alias:{'@':root+'src'},plugins:[{name:'muse-boundary',setup(b){
-b.onResolve({filter:/museWeb\.ts$/},()=>({path:'muse',namespace:'mock'}));b.onLoad({filter:/.*/,namespace:'mock'},()=>({contents:'export const museWebAccounts=async()=>({accounts:[{id:"primary",name:"Primary"}],selectedId:"primary",primaryId:"primary"});export const nextMuseAutoReplyAccount=async()=>"primary";export const readyMuseAutoReplyAccounts=async()=>["primary"];export const generateMuseWeb=(...args)=>globalThis.museTest(...args);'}));
+b.onResolve({filter:/museWeb\.ts$/},()=>({path:'muse',namespace:'mock'}));b.onLoad({filter:/.*/,namespace:'mock'},()=>({contents:'export const museWebAccounts=async()=>globalThis.museAccountsOverride?globalThis.museAccountsOverride():({accounts:[{id:"primary",name:"Primary"}],selectedId:"primary",primaryId:"primary"});export const nextMuseAutoReplyAccount=async(...args)=>globalThis.nextMuseAccountOverride?globalThis.nextMuseAccountOverride(...args):"primary";export const readyMuseAutoReplyAccounts=async()=>["primary"];export const generateMuseWeb=(...args)=>globalThis.museTest(...args);'}));
 }}]});
 const ai=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 test('proactive contact uses its pinned Muse account and keeps ungrounded output as a draft',async()=>{
@@ -597,4 +597,114 @@ test('locate timeout error appends non-PII diagnostics while preserving Chinese 
   const failed = p.api.poll('job-1');
   assert.equal(failed.state, 'error');
   assert.match(failed.error, /^Muse 暂时无法定位本次请求，请打开原对话查看本次回复；为避免重复，未再次生成 \[诊断: path=\/thread\/new-id, bubbles=2, users=1, agents=1, bodyMarker=false, draftLeft=false\]$/);
+});
+
+test('send locator ignores follow-up buttons inside chat bubbles and works with composer scoping and testid',()=>{
+  for (const useTestId of [true, false]) {
+    let now = 1000, running = false, clicks = 0;
+    const entries = [];
+    const location = { origin: 'https://muse.ai', hostname: 'muse.ai', href: 'https://muse.ai/thread/existing', pathname: '/thread/existing', search: '' };
+    class Textarea { get value() { return this.text || ''; } set value(v) { this.text = v; } focus() {} dispatchEvent() {} offsetParent = {}; }
+    const field = new Textarea();
+    const makeBtn = (label, { inBubble = false, testId = null } = {}) => ({
+      offsetParent: {},
+      disabled: false,
+      innerText: label,
+      closest: sel => (inBubble && sel.includes('hatch-chat-groupable-bubble')) ? {} : null,
+      getAttribute: k => k === 'aria-label' ? label : k === 'data-testid' ? testId : null,
+      click() { clicks++; entries.push({ innerText: field.value, textContent: field.value, className: 'hatch-chat-groupable-bubble hatch-user-bubble-bg', querySelectorAll: () => [] }); field.value = ''; running = true; },
+    });
+    const send = makeBtn('Send', { testId: useTestId ? 'hatch-composer-send-button' : null });
+    const bubbleButtons = [
+      makeBtn('发送这条回复', { inBubble: true }),
+      makeBtn('Envoyer', { inBubble: true }),
+      makeBtn('Send now', { inBubble: true }),
+    ];
+    const composer = {
+      parentElement: null,
+      querySelectorAll(sel) {
+        if (sel === 'textarea') return [field];
+        if (sel.includes('hatch-composer-send-button')) return useTestId ? [send] : [];
+        if (sel.startsWith('button')) return [send];
+        return [];
+      },
+    };
+    field.parentElement = composer;
+    const owner = 'a'.repeat(64);
+    entries.push({ innerText: `WAP conversation ID: ${owner}`, textContent: `WAP conversation ID: ${owner}`, className: 'hatch-chat-groupable-bubble hatch-user-bubble-bg', querySelectorAll: () => [] });
+    const document = {
+      body: { get innerText() { return entries.map(n => n.innerText || '').join('\n'); } },
+      querySelector() { return null; },
+      querySelectorAll(sel) {
+        if (sel.includes('hatch-composer-send-button')) return useTestId ? [send] : [];
+        if (sel === 'textarea') return [field];
+        if (sel.startsWith('button')) return [...bubbleButtons, send];
+        if (sel.includes('groupable-bubble')) return entries;
+        return [];
+      },
+    };
+    const context = vm.createContext({ window: {}, document, location, HTMLTextAreaElement: Textarea, Event: class { constructor(t) { this.type = t; } }, InputEvent: class { constructor(t) { this.type = t; } }, URLSearchParams, URL, AbortSignal, Date: { now: () => now } });
+    vm.runInContext(driver, context);
+    assert.equal(context.window.__wapMuse.start('job-refine', 'Make it warmer', '/thread/existing', owner).state, 'preparing');
+    assert.equal(context.window.__wapMuse.poll('job-refine').state, 'generating');
+    assert.equal(clicks, 1);
+  }
+});
+
+test('send timeout reports non-PII button diagnostics and clears the unsent draft',()=>{
+  const p = page();
+  p.send.disabled = true;
+  assert.equal(p.api.start('job-1', 'Draft that cannot send').state, 'preparing');
+  p.tick(2000);
+  assert.equal(p.api.poll('job-1').state, 'preparing');
+  p.tick(4000);
+  const failed = p.api.poll('job-1');
+  assert.equal(failed.state, 'error');
+  assert.match(failed.error, /^Muse 发送按钮尚未就绪，未发送 \[诊断: scope=document, found=1, disabled=true\]$/);
+  assert.equal(p.field.value, '');
+  assert.equal(p.clicks, 0);
+});
+
+test('transient Muse routing errors and pending Playbook sync remain retryable while login and policy blocks stop',async()=>{
+  const contact = { id: 'c-route', name: 'Client' };
+  const history = [{ id: 'm1', chatId: 'c-route', direction: 'in', body: 'Bonjour', sentAt: '2026-11-07T12:00:00Z' }];
+  try {
+    globalThis.nextMuseAccountOverride = async () => { throw new Error('Muse 后台连接超时'); };
+    const transient = await ai.generateSuggestions(contact, history, { ...ai.defaultSettings, aiProvider: 'muse' }, { auto: true });
+    assert.equal(transient.fallback, true);
+    assert.equal(transient.retryable, true);
+
+    globalThis.nextMuseAccountOverride = async () => { throw new Error('请先登录 Muse 网页版'); };
+    const loginBlocked = await ai.generateSuggestions(contact, history, { ...ai.defaultSettings, aiProvider: 'muse' }, { auto: true });
+    assert.equal(loginBlocked.fallback, true);
+    assert.equal(loginBlocked.retryable, false);
+
+    delete globalThis.nextMuseAccountOverride;
+    const syncPendingSettings = {
+      ...ai.defaultSettings,
+      aiProvider: 'muse',
+      aiPlaybookMuseWorkspaceLinked: true,
+      aiPlaybookMuseAccountId: 'primary',
+      aiPlaybookMuseRoot: 'Playbooks',
+      aiPlaybookMuseFolder: 'Sales',
+      aiPlaybookMuseSyncedAt: 1000,
+      aiPlaybookMuseAttemptAt: 2000,
+      chatFolders: [{ id: 'f1', name: 'Sales', chatIds: ['c-route'], scope: { type: 'all' }, aiPlaybookId: 'pb-1' }],
+      aiPlaybooks: [{
+        id: 'pb-1',
+        name: 'Sales',
+        content: 'Reply warmly.',
+        summary: '',
+        musePath: '/Playbooks/Sales/sales.md',
+        museRevision: 'a'.repeat(64),
+        museShareRevision: 'a'.repeat(64),
+      }],
+    };
+    const syncPending = await ai.generateSuggestions(contact, history, syncPendingSettings, { auto: true, chatId: 'c-route' });
+    assert.equal(syncPending.fallback, true);
+    assert.match(syncPending.error, /尚未核对/);
+    assert.equal(syncPending.retryable, true);
+  } finally {
+    delete globalThis.nextMuseAccountOverride;
+  }
 });

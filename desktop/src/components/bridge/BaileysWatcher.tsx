@@ -3,58 +3,28 @@
 import { useEffect, useRef } from "react";
 import { baileysSessionEpoch } from "@/lib/baileys";
 import {
-  acknowledgeBaileysStreamCursor,
   configureBaileysStream,
-  getBaileysStreamIdentity,
   isBaileysStreamEnabled,
   observePushedBaileysStatus,
   refreshBaileysStream,
   subscribeBaileysStream,
-  type StreamAccountSpec,
 } from "@/lib/baileysStreamClient";
 import { useI18n } from "@/i18n";
 import { useAppStore } from "@/store/appStore";
-import {
-  createBaileysIngestScheduler,
-  readLegacySessionCursor,
-  writeLegacySessionCursor,
-} from "./baileysIngestScheduler";
+import { createBaileysIngestScheduler } from "./baileysIngestScheduler";
 import { startBaileysLegacyPoller } from "./baileysLegacyPoller";
 import {
   createBaileysStatusCoordinator,
   createEmptyAccountRuntime,
   LABELS_REFRESH_MS,
-  resolveFocusedAccountId,
   resolveLiveAccountId,
-  resolvePolledAccountIds,
   type AccountRuntimeTracker,
   type EventsResultLike,
   type StatusPayloadLike,
 } from "./baileysStatusSync";
+import { buildStreamSpecs, createBaileysStreamCursorStore } from "./baileysStreamCursor";
 
 const FAIL_DEMOTE_AFTER = 3;
-
-function buildStreamSpecs(
-  confirmedCursorByAccount: ReadonlyMap<string, number>
-): StreamAccountSpec[] {
-  const ids = resolvePolledAccountIds();
-  const live = resolveLiveAccountId();
-  const focused = resolveFocusedAccountId();
-  return ids.map((accountId) => {
-    const identity = getBaileysStreamIdentity(accountId);
-    const legacy = confirmedCursorByAccount.has(accountId)
-      ? undefined
-      : readLegacySessionCursor(accountId);
-    return {
-      accountId,
-      sessionAccountId: identity.sessionAccountId,
-      expectedPhone: identity.phoneE164,
-      epoch: identity.epoch,
-      priority: accountId === live || accountId === focused,
-      legacyCursor: legacy && legacy > 0 ? legacy : undefined,
-    };
-  });
-}
 
 export function BaileysWatcher() {
   const { t } = useI18n();
@@ -75,7 +45,11 @@ export function BaileysWatcher() {
 
     let cancelled = false;
     const streamEnabled = isBaileysStreamEnabled();
-    const confirmedCursorByAccount = new Map<string, number>();
+    const cursorStore = createBaileysStreamCursorStore({
+      streamEnabled,
+      isCancelled: () => cancelled,
+      getSessionEpoch: baileysSessionEpoch,
+    });
 
     let scheduler: ReturnType<typeof createBaileysIngestScheduler>;
     const rt = (accountId: string): AccountRuntimeTracker => {
@@ -84,14 +58,12 @@ export function BaileysWatcher() {
       if (tracker && tracker.sessionEpoch !== epoch) {
         tracker = undefined;
         scheduler.clearAccountSession(accountId);
-        if (!streamEnabled) writeLegacySessionCursor(accountId, 0);
+        cursorStore.clearAccount(accountId);
       }
       if (!tracker) {
         tracker = createEmptyAccountRuntime();
         tracker.sessionEpoch = epoch;
-        tracker.cursor = streamEnabled
-          ? confirmedCursorByAccount.get(accountId) ?? 0
-          : readLegacySessionCursor(accountId);
+        tracker.cursor = cursorStore.readSavedCursor(accountId);
         byAccount.current.set(accountId, tracker);
       }
       return tracker;
@@ -101,21 +73,8 @@ export function BaileysWatcher() {
       ingest,
       pushToast,
       getSessionEpoch: baileysSessionEpoch,
-      readSavedCursor: (accountId) =>
-        streamEnabled
-          ? confirmedCursorByAccount.get(accountId) ?? 0
-          : readLegacySessionCursor(accountId),
-      commitSavedCursor: (accountId, epoch, cursor) => {
-        if (!streamEnabled) {
-          writeLegacySessionCursor(accountId, cursor);
-          return;
-        }
-        confirmedCursorByAccount.set(accountId, cursor);
-        if (cursor > 0) writeLegacySessionCursor(accountId, 0);
-        return acknowledgeBaileysStreamCursor(accountId, epoch, cursor).then((saved) => {
-          confirmedCursorByAccount.set(accountId, Math.max(confirmedCursorByAccount.get(accountId) || 0, saved));
-        });
-      },
+      readSavedCursor: cursorStore.readSavedCursor,
+      commitSavedCursor: cursorStore.commitDurableCursor,
       onHistoryComplete: () => pushToast(translateRef.current("runtime.historySyncComplete"), "success"),
     });
 
@@ -131,15 +90,7 @@ export function BaileysWatcher() {
       markPendingCursor: scheduler.markPendingCursor,
       hasPendingCursor: scheduler.hasPendingCursor,
       markHistoryComplete: scheduler.markHistoryComplete,
-      commitEphemeralCursor: (accountId, epoch, cursor) => {
-        if (!streamEnabled) {
-          writeLegacySessionCursor(accountId, cursor);
-          return;
-        }
-        if ((confirmedCursorByAccount.get(accountId) ?? 0) >= cursor) return;
-        confirmedCursorByAccount.set(accountId, cursor);
-        void acknowledgeBaileysStreamCursor(accountId, epoch, cursor).catch(() => undefined);
-      },
+      commitEphemeralCursor: cursorStore.commitEphemeralCursor,
     });
 
     if (import.meta.env?.DEV) {
@@ -150,7 +101,7 @@ export function BaileysWatcher() {
           accounts: [...byAccount.current].map(([id, tracker]) => ({
             id,
             cursor: tracker.cursor,
-            saved: streamEnabled ? confirmedCursorByAccount.get(id) ?? 0 : readLegacySessionCursor(id),
+            saved: cursorStore.readSavedCursor(id),
           })),
         }),
       });
@@ -182,7 +133,7 @@ export function BaileysWatcher() {
     let unlistenStream: (() => void) | null = null;
     const syncStreamConfiguration = () => {
       if (cancelled || !useAppStore.getState().uiReady) return;
-      const specs = buildStreamSpecs(confirmedCursorByAccount);
+      const specs = buildStreamSpecs(cursorStore.hasConfirmed);
       const signature = JSON.stringify(specs.map(({ legacyCursor: _omit, ...rest }) => rest));
       if (signature === lastConfigSignature && !initialConfigurePending) return;
       const shouldReattach = initialConfigurePending;
@@ -280,6 +231,7 @@ export function BaileysWatcher() {
       if (!document.hidden) onRefresh();
     };
     window.addEventListener("wap:refresh-account-status", onRefresh);
+    window.addEventListener("online", onRefresh);
     document.addEventListener("visibilitychange", onVisible);
 
     return () => {
@@ -287,6 +239,7 @@ export function BaileysWatcher() {
       unsubscribeStore();
       unlistenStream?.();
       window.removeEventListener("wap:refresh-account-status", onRefresh);
+      window.removeEventListener("online", onRefresh);
       document.removeEventListener("visibilitychange", onVisible);
       scheduler.dispose();
       coordinator.dispose();

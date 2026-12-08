@@ -1181,9 +1181,18 @@ pub async fn muse_web_open(
     let pool = load_muse_account_pool(&root)?;
     let account = account_from_pool(&pool, account_id.as_deref())?;
     open_or_update_muse_workspace(&app, &root, &account, true).await?;
+    let state = app.state::<MuseWebState>();
     for existing_account in &pool.accounts {
-        if let Some(window) = app.get_webview_window(&account_window_label(existing_account, false)) {
-            crate::muse_web_macos::hide_or_park_window(&window);
+        let window_label = account_window_label(existing_account, false);
+        if let Some(window) = app.get_webview_window(&window_label) {
+            let background_only = !window.is_visible().unwrap_or(false)
+                || crate::muse_web_macos::is_background_parked(&window_label);
+            if background_only && try_muse_operation(&state, &existing_account.id, false).is_ok() {
+                let _ = window.destroy();
+                crate::muse_web_macos::forget_parked_window(&window_label);
+            } else {
+                crate::muse_web_macos::hide_or_park_window(&window);
+            }
         }
     }
     Ok(())
@@ -1799,15 +1808,30 @@ fn connection_retry_due(
     false
 }
 
+fn should_reload_login_probe(
+    state: &str,
+    reload_on_login: bool,
+    already_reloaded: bool,
+    now: tokio::time::Instant,
+    deadline: tokio::time::Instant,
+) -> bool {
+    state == "login"
+        && reload_on_login
+        && !already_reloaded
+        && now + Duration::from_secs(3) < deadline
+}
+
 async fn wait_for_connection(
     window: &Webview,
     operation: Option<(&MuseWebState, &str)>,
     timeout: Duration,
     retry_status_probe: bool,
+    reload_on_login: bool,
 ) -> Result<serde_json::Value, String> {
     let deadline = tokio::time::Instant::now() + timeout;
     let mut retry_at = (operation.is_some() || retry_status_probe).then(|| deadline - timeout / 2);
     let mut login_since = None;
+    let mut reloaded_for_login = false;
     loop {
         if let Some((state, id)) = operation {
             check_cancelled(state, id)?;
@@ -1831,6 +1855,7 @@ async fn wait_for_connection(
             .and_then(|v| v.as_str())
             .unwrap_or("loading")
             .to_string();
+        let now = tokio::time::Instant::now();
         // A previous Muse generation can leave the stop control visible for a
         // moment. For an actual new request, wait for it to clear instead of
         // turning a transient busy state into a refresh-only error.
@@ -1838,14 +1863,32 @@ async fn wait_for_connection(
             &state_name,
             operation.is_some(),
             &mut login_since,
-            tokio::time::Instant::now(),
+            now,
         );
         if let Some(data) = status {
             if settled {
+                if should_reload_login_probe(
+                    &state_name,
+                    reload_on_login,
+                    reloaded_for_login,
+                    now,
+                    deadline,
+                ) {
+                    // Refresh a cached background window once so cookies obtained in the workspace take effect.
+                    reloaded_for_login = true;
+                    login_since = None;
+                    crate::muse_web_macos::wake_if_background_parked(window);
+                    if window
+                        .navigate("https://muse.ai/thread/new".parse().unwrap())
+                        .is_ok()
+                    {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        continue;
+                    }
+                }
                 return Ok(data.clone());
             }
         }
-        let now = tokio::time::Instant::now();
         if connection_retry_due(&state_name, &mut retry_at, now, deadline, operation.is_some()) {
             // Restart from the Muse entry point before submitting anything.
             crate::muse_web_macos::wake_if_background_parked(window);
@@ -1893,7 +1936,6 @@ pub async fn muse_web_status(
             parallel_media: true,
         });
     };
-    #[cfg(target_os = "macos")]
     let workspace = {
         let active = state.workspace_account.lock().map_err(|_| "Muse 工作台状态不可用")?;
         if !media && active.as_deref() == Some(account.id.as_str()) {
@@ -1902,8 +1944,6 @@ pub async fn muse_web_status(
             None
         }
     };
-    #[cfg(not(target_os = "macos"))]
-    let workspace: Option<Webview> = None;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let workspace_status = if let Some(workspace) = workspace.filter(|view| {
         view.url().ok().is_some_and(|url| {
@@ -1913,8 +1953,13 @@ pub async fn muse_web_status(
         // The user may be on Settings or another page without a ready chat. Leave it
         // alone and check the account's dedicated window if this view is inconclusive.
         let budget = Duration::from_secs(3);
-        let result = tokio::time::timeout(budget, wait_for_connection(&workspace, None, budget, false))
-            .await.ok().and_then(Result::ok);
+        let result = tokio::time::timeout(
+            budget,
+            wait_for_connection(&workspace, None, budget, false, false),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok);
         let active = state.workspace_account.lock().map_err(|_| "Muse 工作台状态不可用")?;
         result.filter(|data| {
             active.as_deref() == Some(account.id.as_str())
@@ -1928,13 +1973,22 @@ pub async fn muse_web_status(
     } else {
         let existed = app.get_webview_window(&label).is_some();
         let window = muse_window_for(&app, false, media, Some(&account.id))?;
-        let retry = cfg!(target_os = "macos")
-            && !media
-            && (!window.is_visible().unwrap_or(false)
-                || crate::muse_web_macos::is_background_parked(&label));
+        let background_only = !window.is_visible().unwrap_or(false)
+            || crate::muse_web_macos::is_background_parked(&label);
+        let retry = cfg!(target_os = "macos") && !media && background_only;
         let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let result = wait_for_connection(window.as_ref(), None, timeout, retry).await;
-        if !existed {
+        let result =
+            wait_for_connection(window.as_ref(), None, timeout, retry, existed && background_only)
+                .await;
+        let login_stuck = existed
+            && background_only
+            && result
+                .as_ref()
+                .ok()
+                .and_then(|value| value.get("state"))
+                .and_then(|value| value.as_str())
+                == Some("login");
+        if !existed || login_stuck {
             let _ = window.destroy();
             crate::muse_web_macos::forget_parked_window(&label);
         }
@@ -1974,7 +2028,7 @@ pub async fn muse_web_collect_media(
         .is_some();
     let _guard = try_muse_operation(&state, &account.id, media)?;
     let window = muse_window_for(&app, true, media, Some(&account.id))?;
-    let status = wait_for_connection(window.as_ref(), None, Duration::from_secs(60), false).await?;
+    let status = wait_for_connection(window.as_ref(), None, Duration::from_secs(60), false, false).await?;
     if status.get("state").and_then(|v| v.as_str()) != Some("ready") {
         return Err(page_error(&status));
     }
@@ -2052,7 +2106,16 @@ impl MuseRun<'_> {
         let result = async {
         check_cancelled(self.state, self.operation_id)?;
         let mut target = record.path.clone();
-        let status = wait_for_connection(window, Some((self.state,self.operation_id)), Duration::from_secs(60), false).await?;
+        let background_only = !self.window.is_visible().unwrap_or(false)
+            || crate::muse_web_macos::is_background_parked(self.window.label());
+        let status = wait_for_connection(
+            window,
+            Some((self.state, self.operation_id)),
+            Duration::from_secs(60),
+            false,
+            background_only,
+        )
+        .await?;
         if status.get("state").and_then(|v| v.as_str()) != Some("ready") { return Err(page_error(&status)); }
         let fresh = format!("https://muse.ai/thread/new?wapRequest={request_id}");
         if target.as_deref() != Some(window.url().map_err(|e| e.to_string())?.path()) {
@@ -2303,6 +2366,10 @@ pub async fn muse_web_generate(
                 error,
                 may_have_submitted,
                 background_only,
+            ) || crate::muse_web_macos::should_recycle_unauthenticated_background_window(
+                error,
+                may_have_submitted,
+                background_only,
             ) {
                 let _ = window.destroy();
                 crate::muse_web_macos::forget_parked_window(&window_label);
@@ -2477,6 +2544,23 @@ mod tests {
         let mut retry_at = Some(deadline);
         assert!(!connection_retry_due("loading", &mut retry_at, halfway, deadline, true));
         assert!(connection_retry_due("loading", &mut retry_at, deadline, deadline, true));
+    }
+    #[test]
+    fn login_probe_reload_runs_once_only_when_background_window_has_budget() {
+        let now = tokio::time::Instant::now();
+        let deadline = now + Duration::from_secs(20);
+        assert!(should_reload_login_probe("login", true, false, now, deadline));
+        assert!(!should_reload_login_probe("login", false, false, now, deadline));
+        assert!(!should_reload_login_probe("login", true, true, now, deadline));
+        assert!(!should_reload_login_probe("ready", true, false, now, deadline));
+        assert!(!should_reload_login_probe("loading", true, false, now, deadline));
+        assert!(!should_reload_login_probe(
+            "login",
+            true,
+            false,
+            deadline - Duration::from_secs(3),
+            deadline
+        ));
     }
     #[test]
     fn only_the_exact_https_muse_origin_can_receive_prompts() {

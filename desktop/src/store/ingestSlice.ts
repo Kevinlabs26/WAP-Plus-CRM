@@ -53,6 +53,7 @@ import {
 } from "@/lib/storage";
 import { noteMainThreadWork, syncLog } from "@/lib/syncDebug";
 import { isComposerTypingBusy } from "@/lib/composerActivity";
+import { isWindowBackgrounded } from "@/lib/windowFocus";
 import type { BridgeEvent } from "@/lib/bridge";
 import type { MessageAckItem, MessageEditItem } from "@shared/protocol";
 import { androidVoiceAttachment } from "./androidVoiceAttachment";
@@ -957,7 +958,7 @@ export function createIngestSlice({
         void finish().catch(reject);
         return;
       }
-      // 块间让出主线程；打字只能短暂推迟，不能把后续实时事件永久堵住。
+      // Yield between slices; use microtasks when backgrounded so Chromium timer throttling cannot stall ingest.
       runSlice(slices[0]);
       let sliceIdx = 1;
       let lastSliceAt = Date.now();
@@ -974,9 +975,11 @@ export function createIngestSlice({
         try { runSlice(slices[sliceIdx]); } catch (error) { reject(error); return; }
         lastSliceAt = Date.now();
         sliceIdx += 1;
-        window.setTimeout(step, 0);
+        if (isWindowBackgrounded()) queueMicrotask(step);
+        else window.setTimeout(step, 0);
       };
-      window.setTimeout(step, 0);
+      if (isWindowBackgrounded()) queueMicrotask(step);
+      else window.setTimeout(step, 0);
     }),
   };
 }

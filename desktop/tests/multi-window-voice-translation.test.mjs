@@ -53,3 +53,23 @@ test('short or oversized voice recordings cannot become a sendable preview',asyn
 test('changing sending channel or bound device discards the old voice preview',async()=>{
  for(const field of ['channelId','selectedPhoneId']){const ui=voiceFixture();globalThis.multiStartRecording=async()=>session();try{await ui.render().beginVoice();await ui.render().preparePreview();assert.ok(ui.render().preview);ui.opts[field]='different-target';ui.render();assert.equal(ui.render().preview,null);assert.equal(ui.queued.length,0);}finally{ui.close();}}
 });
+
+test('useVoiceRecording keeps level/duration readers stable and avoids parent intervals',async()=>{
+ const ui=voiceFixture();let intervalCalls=0,liveLevel=0.35,liveDuration=4;
+ const origSetInterval=globalThis.window.setInterval;
+ globalThis.window.setInterval=(...args)=>{intervalCalls++;return origSetInterval(...args);};
+ globalThis.multiStartRecording=async()=>({...session(),level:()=>liveLevel,durationSec:()=>liveDuration});
+ try{
+  const first=ui.render();
+  await first.beginVoice();
+  const second=ui.render();
+  assert.equal(first.readVoiceLevel,second.readVoiceLevel);
+  assert.equal(first.readVoiceDuration,second.readVoiceDuration);
+  assert.equal(intervalCalls,0);
+  assert.equal(second.readVoiceLevel(),0.35);
+  assert.equal(second.readVoiceDuration(),4);
+  liveLevel=0.72;liveDuration=9;
+  assert.equal(second.readVoiceLevel(),0.72);
+  assert.equal(second.readVoiceDuration(),9);
+ }finally{ui.close();}
+});

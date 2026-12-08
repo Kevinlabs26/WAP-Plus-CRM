@@ -2,13 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import type { ChannelId } from "@/channels";
 import type { AppState } from "@/store/appStore";
 import { translateCurrent } from "@/i18n";
-import {
-  beginVoiceRecording,
-  clearVoiceTimer,
-  type VoiceSession,
-} from "./beginVoiceRecording";
+import { beginVoiceRecording, type VoiceSession } from "./beginVoiceRecording";
 import { finishVoiceRecording } from "./endVoiceRecording";
 import type { VoiceRecordResult } from "@/lib/voiceRecord";
+import { setVoiceRecordingActive } from "@/lib/composerActivity";
 
 type UseVoiceRecordingOptions = {
   chatId?: string;
@@ -33,19 +30,30 @@ type UseVoiceRecordingOptions = {
 };
 
 /**
- * 语音消息录音状态机：开始/暂停/结束/取消 + 时长定时器 + 卸载清理，
- * 从 ChatPanel 抽离以缩小组件体积。
+ * Voice note state machine extracted from ChatPanel; keeps live waveform/clock reads
+ * outside parent React state to prevent 1Hz full-panel re-renders during recording.
  */
 export function useVoiceRecording(opts: UseVoiceRecordingOptions) {
   const voiceSessionRef = useRef<VoiceSession | null>(null);
-  const voiceTimerRef = useRef<number | null>(null);
   const voicePressRef = useRef(false);
   const voiceRequestRef = useRef(0);
   const finishingRef = useRef(false);
+  const voiceActivityOwnerRef = useRef<object>({});
   const [preview, setPreview] = useState<VoiceRecordResult | null>(null);
   const [recording, setRecording] = useState(false);
   const [voicePaused, setVoicePaused] = useState(false);
-  const [recordSec, setRecordSec] = useState(0);
+
+  useEffect(() => {
+    const owner = voiceActivityOwnerRef.current;
+    setVoiceRecordingActive(owner, recording);
+    return () => setVoiceRecordingActive(owner, false);
+  }, [recording]);
+
+  // Keep reader callbacks referentially stable without requiring useCallback in lightweight test mocks.
+  const readVoiceLevelRef = useRef(() => voiceSessionRef.current?.level() || 0);
+  const readVoiceDurationRef = useRef(
+    () => voiceSessionRef.current?.durationSec() || 0
+  );
 
   useEffect(() => {
     return () => {
@@ -56,10 +64,6 @@ export function useVoiceRecording(opts: UseVoiceRecordingOptions) {
       setPreview(null);
       setRecording(false);
       setVoicePaused(false);
-      setRecordSec(0);
-      if (voiceTimerRef.current != null) {
-        window.clearInterval(voiceTimerRef.current);
-      }
     };
   }, [opts.chatId, opts.chatAccountId, opts.channelId, opts.selectedPhoneId]);
 
@@ -77,10 +81,8 @@ export function useVoiceRecording(opts: UseVoiceRecordingOptions) {
       voicePressRef,
       voiceRequestRef,
       voiceSessionRef,
-      voiceTimerRef,
       setRecording,
       setVoicePaused,
-      setRecordSec,
     });
   };
 
@@ -114,41 +116,41 @@ export function useVoiceRecording(opts: UseVoiceRecordingOptions) {
     voicePressRef.current = false;
     const session = voiceSessionRef.current || preview;
     voiceSessionRef.current = null;
-    clearVoiceTimer(voiceTimerRef);
     setVoicePaused(false);
     setPreview(null);
-    try { await finishVoiceRecording(send, session, {
-      pushToast: opts.pushToast,
-      setRecording,
-      setRecordSec,
-      setSending: opts.setSending,
-      resolveRecipient: opts.resolveRecipient,
-      stickToBottom: opts.stickToBottom,
-      enqueueOutgoingMessage: opts.enqueueOutgoingMessage,
-      patchMessage: opts.patchMessage,
-      updateMessageDelivery: opts.updateMessageDelivery,
-      chatId: opts.chatId,
-      channelId: opts.channelId,
-      selectedPhoneId: opts.selectedPhoneId,
-      chatAccountId: opts.chatAccountId,
-      onPreview: previewOnly ? result => {
-        if (request === voiceRequestRef.current) setPreview(result);
-      } : undefined,
-    }); } finally { finishingRef.current = false; }
+    try {
+      await finishVoiceRecording(send, session, {
+        pushToast: opts.pushToast,
+        setRecording,
+        setSending: opts.setSending,
+        resolveRecipient: opts.resolveRecipient,
+        stickToBottom: opts.stickToBottom,
+        enqueueOutgoingMessage: opts.enqueueOutgoingMessage,
+        patchMessage: opts.patchMessage,
+        updateMessageDelivery: opts.updateMessageDelivery,
+        chatId: opts.chatId,
+        channelId: opts.channelId,
+        selectedPhoneId: opts.selectedPhoneId,
+        chatAccountId: opts.chatAccountId,
+        onPreview: previewOnly
+          ? (result) => {
+              if (request === voiceRequestRef.current) setPreview(result);
+            }
+          : undefined,
+      });
+    } finally {
+      finishingRef.current = false;
+    }
   };
 
-  const readVoiceLevel = () => voiceSessionRef.current?.level() || 0;
-
-  /** 切换会话时重置 */
+  /** Resets voice recording state when switching chats or collapsing a card. */
   const resetVoice = () => {
     voiceRequestRef.current++;
     voicePressRef.current = false;
     voiceSessionRef.current?.cancel();
     voiceSessionRef.current = null;
-    clearVoiceTimer(voiceTimerRef);
     setRecording(false);
     setVoicePaused(false);
-    setRecordSec(0);
     setPreview(null);
   };
 
@@ -157,11 +159,11 @@ export function useVoiceRecording(opts: UseVoiceRecordingOptions) {
     preview,
     preparePreview: () => endVoice(true, true),
     voicePaused,
-    recordSec,
     beginVoice,
     toggleVoicePause,
     endVoice,
-    readVoiceLevel,
+    readVoiceLevel: readVoiceLevelRef.current,
+    readVoiceDuration: readVoiceDurationRef.current,
     resetVoice,
   };
 }

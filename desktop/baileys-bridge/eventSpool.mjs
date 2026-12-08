@@ -6,6 +6,23 @@ const MAGIC = Buffer.from("WAP-SYNC-1\0");
 const BATCH_BYTES = 512 * 1024;
 const PENDING_WARNING_BYTES = 32 * 1024 * 1024;
 const PENDING_PAUSE_BYTES = 64 * 1024 * 1024;
+const RETRYABLE_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+const RENAME_RETRY_DELAYS_MS = [25, 50, 100, 200];
+
+/** Retry transient Windows file-lock errors (antivirus/indexer) before surfacing write failure. */
+export async function renameWithRetry(sourcePath, targetPath, renameFn = rename, waitFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await renameFn(sourcePath, targetPath);
+      return;
+    } catch (error) {
+      if (!RETRYABLE_RENAME_CODES.has(error?.code) || attempt >= RENAME_RETRY_DELAYS_MS.length) {
+        throw error;
+      }
+      await waitFn(RENAME_RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
 const formatBytes = value => value < 1024 * 1024
   ? `${Math.ceil(value / 1024)} KB`
   : `${(value / (1024 * 1024)).toFixed(1)} MB`;
@@ -39,7 +56,7 @@ export async function createEventSpool(directory, key, { warningBytes = 256 * 10
     const handle = await open(temporary, "w", 0o600);
     try { await handle.writeFile(seal(name, Buffer.from(data)));await handle.sync(); }
     finally { await handle.close(); }
-    await rename(temporary, target);
+    await renameWithRetry(temporary, target);
   };
   try { acknowledged = decode("checkpoint.json", await readFile(join(directory, "checkpoint.json"))); }
   catch (error) { if (error.code !== "ENOENT") throw error; }

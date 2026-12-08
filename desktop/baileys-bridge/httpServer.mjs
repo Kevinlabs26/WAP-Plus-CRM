@@ -69,6 +69,7 @@ export function createBaileysRequestHandler(getD) {
           const limitRaw = Number(url.searchParams.get("limit") || 40);
           if (!Number.isSafeInteger(limitRaw) || (limitRaw !== 0 && limitRaw < 40)) return json(res, 400, { error: "Invalid event limit" });
           const limit = Math.min(200, limitRaw);
+          const spoolSequence = Number(d.eventSpool?.sequence ?? d.sequence) || 0;
           // Keep polling fresh messages and saved checkpoints while the UI drains its current history page.
           const batch = limit ? await d.eventSpool.read(after, d.events, limit) : [];
           const cursor = batch.at(-1)?.seq ?? after;
@@ -87,6 +88,7 @@ export function createBaileysRequestHandler(getD) {
           return json(res, 200, { accountId: d.accountId, protocolVersion: status.protocolVersion,
             baileysVersion: status.baileysVersion, events: batch,
             cursor,
+            spoolSequence,
             ...(url.searchParams.get("recent") === "1" ? { recentEvents } : {}),
             ...(url.searchParams.has("realtimeAfter") ? { realtimeEvents,
               realtimeCursor: realtimeEvents.at(-1)?.seq ?? d.sequence } : {}) });

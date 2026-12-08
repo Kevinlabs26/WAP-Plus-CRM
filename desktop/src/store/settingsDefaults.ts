@@ -8,6 +8,7 @@ import { normalizePlaybooks, normalizePlaybookBindings, type AiPlaybook } from "
 import { validTimeZone } from "@/lib/timeZone";
 import { isGroupWelcomeTask, normalizeGroupWelcomeRules, normalizeWelcomeImage, recentWelcomeEvents, type GroupWelcomeRule } from "@/lib/groupWelcome";
 import { normalizeScheduledPlans, type ScheduledPlan } from "@/lib/scheduledPlans";
+import { normalizeScheduledPlanTemplates, type ScheduledPlanTemplate } from "@/lib/scheduledPlanTemplates";
 import {
   normalizeQuickReplyCategory,
   QUICK_REPLY_CATEGORIES,
@@ -340,6 +341,7 @@ export interface SettingsShape {
   groupWelcomeRules: Record<string, GroupWelcomeRule>;
   groupWelcomeSeen: Record<string, number>;
   scheduledPlans: ScheduledPlan[];
+  scheduledPlanTemplates: ScheduledPlanTemplate[];
   /** 健康度「过热」时是否拦截发送 */
   blockSendWhenOverheated: boolean;
   /** 监测页手动暂停发送的账号 id */
@@ -534,6 +536,7 @@ export const defaultSettings: SettingsShape = {
   groupWelcomeRules: {},
   groupWelcomeSeen: {},
   scheduledPlans: [],
+  scheduledPlanTemplates: [],
   blockSendWhenOverheated: true,
   sendPausedAccountIds: [],
   rateJitterSec: 2,
@@ -652,6 +655,7 @@ export function normalizeLoadedSettings(
   }
   const ch = String(merged.sendChannel ?? "");
   merged.scheduledPlans = normalizeScheduledPlans(merged.scheduledPlans);
+  merged.scheduledPlanTemplates = normalizeScheduledPlanTemplates(merged.scheduledPlanTemplates);
   merged.sendChannel =
     ch === "android_bridge" ? "android_bridge" : "baileys";
   if (!Array.isArray(merged.quickReplies)) {

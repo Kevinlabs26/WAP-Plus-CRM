@@ -5,6 +5,7 @@ import { retainMessageChats } from "@/store/messageMemory";
 import { generateSuggestions, hasRealAiKey } from "@/lib/aiSuggest";
 import { autoFollowUpPrompt, currentAutoReplyContext } from "@/lib/aiReplyContext";
 import { getAutoReplyOutputBlockReason } from "@/lib/aiSafety";
+import { isMuseAccountActionRequiredError } from "@/lib/aiReliabilityPolicy";
 import { resolveAutoReplyScope } from "./autoReplyScope";
 import { followUpInFlight } from "./aiAutoReplyState";
 import {
@@ -16,6 +17,39 @@ import {
 import { sendAutoReplyText } from "./aiAutoReplyDispatch";
 
 const FOLLOW_UP_RETRY_MS = 60_000;
+const FOLLOW_UP_MAX_BACKOFF_MS = 10 * 60_000;
+const FOLLOW_UP_ACCOUNT_ACTION_BACKOFF_MS = 15 * 60_000;
+const FOLLOW_UP_ACCOUNT_ACTION_MAX_ATTEMPTS = 3;
+
+type FollowUpFailureEntry = {
+  attempts: number;
+  nextRetryAt: number;
+  blocked: boolean;
+};
+
+const followUpFailureState = new Map<string, FollowUpFailureEntry>();
+
+function clearFollowUpFailureForChat(chatId: string): void {
+  const prefix = `${chatId}\0`;
+  for (const key of followUpFailureState.keys()) {
+    if (key.startsWith(prefix)) followUpFailureState.delete(key);
+  }
+}
+
+function recordFollowUpFailure(failureKey: string, errorMessage: string, nowMs: number): boolean {
+  const isAccountActionRequired = isMuseAccountActionRequiredError(errorMessage);
+  const previous = followUpFailureState.get(failureKey);
+  const attempts = (previous?.attempts || 0) + 1;
+  const nextRetryAt = isAccountActionRequired
+    ? nowMs + FOLLOW_UP_ACCOUNT_ACTION_BACKOFF_MS
+    : nowMs + Math.min(FOLLOW_UP_RETRY_MS * 2 ** (attempts - 1), FOLLOW_UP_MAX_BACKOFF_MS);
+  followUpFailureState.set(failureKey, {
+    attempts,
+    nextRetryAt,
+    blocked: isAccountActionRequired && attempts >= FOLLOW_UP_ACCOUNT_ACTION_MAX_ATTEMPTS,
+  });
+  return isAccountActionRequired;
+}
 
 /** Collect currently eligible automatic follow-up tasks across latest chat messages. */
 export function getPendingAiAutoFollowUps(): PendingAiAutoFollowUp[] {
@@ -66,6 +100,7 @@ export function getPendingAiAutoFollowUps(): PendingAiAutoFollowUp[] {
 export function cancelAiAutoFollowUpsForChat(chatId: string): void {
   followUpInFlight.get(chatId)?.abort();
   followUpInFlight.delete(chatId);
+  clearFollowUpFailureForChat(chatId);
   const state = useAppStore.getState();
   for (const message of state.messages) {
     if (message.chatId === chatId && message.systemKind === "ai_auto_reply" && followUpRoot(message) && !message.aiAutoFollowUpCancelled) {
@@ -78,6 +113,7 @@ export function cancelAiAutoFollowUpsForChat(chatId: string): void {
 export function stopAiAutoFollowUps(): void {
   for (const controller of followUpInFlight.values()) controller.abort();
   followUpInFlight.clear();
+  followUpFailureState.clear();
   retainMessageChats("ai-auto-follow-up", []);
 }
 
@@ -124,7 +160,14 @@ export async function tickAiAutoFollowUps(): Promise<void> {
         (["pending", "queued"].includes(message.deliveryStatus || "") || message.nextAttemptAt)
     );
   retainMessageChats("ai-auto-follow-up", [...tasks.map((task) => task.chatId), ...outbox.map((message) => message.chatId)]);
+  let accountActionTripped = false;
   for (const task of tasks) {
+    if (accountActionTripped) break;
+    const failureKey = `${task.chatId}\0${task.message.id}`;
+    const failure = followUpFailureState.get(failureKey);
+    if (failure?.blocked || (failure && Date.now() < failure.nextRetryAt)) {
+      continue;
+    }
     if (Date.now() < task.dueAt || Date.now() - (task.message.aiAutoFollowUpAttemptAt || 0) < FOLLOW_UP_RETRY_MS || followUpInFlight.has(task.chatId)) {
       continue;
     }
@@ -169,8 +212,12 @@ export async function tickAiAutoFollowUps(): Promise<void> {
       const reply = result.suggestions[0]?.text?.trim();
       if (!freshSource || !activeFollowUpContext(fresh.settings, freshThread, { ...freshSource, aiAutoFollowUpStep: task.step }, fresh)) continue;
       if (result.fallback || !reply) {
+        const failureMessage = result.error || "AI 没有生成有效的跟进内容";
+        if (recordFollowUpFailure(failureKey, failureMessage, Date.now())) {
+          accountActionTripped = true;
+        }
         fresh.patchMessage(source.id, {
-          lastError: result.error || "AI 没有生成有效的跟进内容",
+          lastError: failureMessage,
           ...(result.submissionUncertain ? { aiAutoFollowUpCancelled: true } : {}),
         });
         continue;
@@ -184,7 +231,7 @@ export async function tickAiAutoFollowUps(): Promise<void> {
         fresh.patchMessage(source.id, { lastError: blocked, aiAutoFollowUpCancelled: true });
         continue;
       }
-      await sendAutoReplyText({
+      const queued = await sendAutoReplyText({
         text: reply,
         contact: freshContact,
         chat: freshChat,
@@ -198,10 +245,15 @@ export async function tickAiAutoFollowUps(): Promise<void> {
         museAccountName: result.museAccountName,
         decisionDetails: { ...result.decisionDetails, reason: "对方尚未回复，符合已设置的自动跟进规则" },
       });
+      if (queued) followUpFailureState.delete(failureKey);
     } catch (error) {
       if (!controller.signal.aborted) {
+        const failureMessage = error instanceof Error ? error.message.slice(0, 400) : String(error).slice(0, 400);
+        if (recordFollowUpFailure(failureKey, failureMessage, Date.now())) {
+          accountActionTripped = true;
+        }
         useAppStore.getState().patchMessage(source.id, {
-          lastError: error instanceof Error ? error.message.slice(0, 400) : String(error).slice(0, 400),
+          lastError: failureMessage,
         });
       }
     } finally {

@@ -107,7 +107,8 @@ export function resolveEffectiveLimits(
 
 export function assertSendGate(
   input: RateLimitKeyInput,
-  config: SendGateConfig = {}
+  config: SendGateConfig = {},
+  isBatch = false
 ): SendGateOk | SendGateBlock {
   if (isDataRestoreActive()) {
     return { ok: false, error: "send_paused", reason: "正在处理本地数据，请完成后再发送", queueable: false };
@@ -145,6 +146,7 @@ export function assertSendGate(
     const rate = checkRateLimit(input.phoneE164 || "", input.deviceId, limits, {
       accountId: input.accountId,
       globalMinGapSec: config.globalMinGapSec,
+      isBatch,
     });
     if (!rate.ok) {
       const suffix = warmup && warmupLabel ? `（${warmupLabel}）` : "";
@@ -171,7 +173,8 @@ export function recordOutboundSend(
   input: RateLimitKeyInput,
   config: SendGateConfig = {},
   effectiveLimits?: SendRateLimits,
-  globalGapReserved = false
+  globalGapReserved = false,
+  batchMeta?: { isBatch?: boolean; manualMinIntervalSec?: number }
 ) {
   const limits =
     effectiveLimits ||
@@ -180,6 +183,8 @@ export function recordOutboundSend(
     minIntervalSec: limits.minIntervalSec,
     jitterSec: config.rateJitterSec ?? 2,
     globalMinGapSec: globalGapReserved ? 0 : config.globalMinGapSec ?? 0,
+    isBatch: batchMeta?.isBatch,
+    manualMinIntervalSec: batchMeta?.manualMinIntervalSec,
   });
   noteOutboundSend({
     accountId: input.accountId,
@@ -226,8 +231,18 @@ export async function withSendGate<T>(
   sendGateTails.set(queueKey, current);
   await previous;
   let attempted = false;
+  const isBatch = requiredMinGapSec !== undefined;
+  let manualGlobalMinGapSec = 0;
   try {
     config = currentConfig?.() ?? config;
+    const manualRateEnabled = config.rateLimitEnabled !== false;
+    manualGlobalMinGapSec =
+      manualRateEnabled && Number.isFinite(config.globalMinGapSec)
+        ? Math.max(0, config.globalMinGapSec!)
+        : 0;
+    const manualMinIntervalSec = manualRateEnabled
+      ? resolveEffectiveLimits(config, input.accountId).limits.minIntervalSec
+      : 0;
     // Scheduled batches always keep protection, even when manual-send rate limiting is disabled.
     if (requiredMinGapSec !== undefined) {
       requiredMinGapSec = Number.isFinite(requiredMinGapSec) ? Math.max(20, requiredMinGapSec) : 20;
@@ -236,12 +251,15 @@ export async function withSendGate<T>(
         rateLimits: { ...limits, minIntervalSec: Math.max(limits.minIntervalSec, requiredMinGapSec) },
         globalMinGapSec: Math.max(Number.isFinite(config.globalMinGapSec) ? config.globalMinGapSec! : 0, requiredMinGapSec) };
     }
-    const gate = assertSendGate(input, config);
+    const gate = assertSendGate(input, config, isBatch);
     if (!gate.ok) {
       return { ok: false, gate };
     }
     if (config.rateLimitEnabled !== false) {
-      const saved = reserveGlobalSendGap(config.globalMinGapSec);
+      const saved = reserveGlobalSendGap(config.globalMinGapSec, {
+        isBatch,
+        manualGlobalMinGapSec,
+      });
       if (!saved && requiredMinGapSec !== undefined) return { ok: false, gate: {
         ok: false, error: "send_paused", reason: "无法保存发送保护记录，批量发送已暂停；请检查本地存储后手动继续", queueable: false,
       } };
@@ -261,11 +279,20 @@ export async function withSendGate<T>(
           (result as { delivered?: boolean }).delivered !== false ||
           ("status" in result && result.status === "sent")));
     if (succeeded) {
-      recordOutboundSend(input, config, gate.effectiveLimits, true);
+      recordOutboundSend(input, config, gate.effectiveLimits, true, {
+        isBatch,
+        manualMinIntervalSec,
+      });
     }
     return { ok: true, result, gate };
   } finally {
-    const storageFailed = attempted && requiredMinGapSec !== undefined && !reserveGlobalSendGap(requiredMinGapSec);
+    const storageFailed =
+      attempted &&
+      requiredMinGapSec !== undefined &&
+      !reserveGlobalSendGap(requiredMinGapSec, {
+        isBatch: true,
+        manualGlobalMinGapSec,
+      });
     release();
     releaseBatch?.();
     if (sendGateTails.get(queueKey) === current) sendGateTails.delete(queueKey);

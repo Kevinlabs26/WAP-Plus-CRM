@@ -13,7 +13,8 @@ import { sendImageMessage } from "../chat/sendImageMessage";
 import { sendFileMessage } from "../chat/sendFileMessage";
 import { openAndroidMediaShare as openAndroidMediaShareAction } from "../chat/openAndroidMediaShare";
 import { canBatchSendWithAccount, isWaAccountConnected } from "@/lib/accountConnection";
-import { dataUrlToBlob } from "@/lib/mediaBlob";
+import { decodeBroadcastMediaBlob } from "@/lib/broadcastMediaDecode";
+import { indexTrackedMessages } from "@/lib/messageLookupIndex";
 import { isDeliveryUncertain } from "@/store/outgoingRetry";
 import { gatedMediaSend, MediaGateBlockedError } from "@/channels/mediaGate";
 import { baileysSendVoice } from "@/lib/baileys";
@@ -25,6 +26,7 @@ import { translateCurrent } from "@/i18n";
 import { alternateSendAccounts } from "@/lib/alternateSendAccounts";
 import { globalSendReadyAt } from "@/channels/rateLimit";
 import { findAccountPrivateChat } from "@/store/chatDuplicateMerge";
+import { isComposerTypingBusy, isVoiceRecordingActive } from "@/lib/composerActivity";
 
 type CampaignSendResult = {
   ok: boolean;
@@ -67,7 +69,12 @@ async function sendBroadcastMedia(opts: {
   if (!dataUrl) return { ok: false, message: "媒体缓存已失效，请重建战役" };
   let file: File;
   try {
-    const blob = dataUrlToBlob(dataUrl, picked.mime, 14 * 1024 * 1024);
+    const blob = decodeBroadcastMediaBlob(
+      picked.id,
+      dataUrl,
+      picked.mime,
+      14 * 1024 * 1024
+    );
     file = new File([blob], picked.fileName || "broadcast-media", {
       type: picked.mime || "application/octet-stream",
     });
@@ -188,6 +195,7 @@ export function CampaignRunner() {
 
   useEffect(() => {
     let cancelled = false;
+    let typingYieldStartedAt = 0;
     let receiptMessages: AppState["messages"] | undefined;
     let receiptCampaigns: AppState["broadcastCampaigns"] | undefined;
 
@@ -201,7 +209,15 @@ export function CampaignRunner() {
         if (receiptMessages !== state.messages || receiptCampaigns !== state.broadcastCampaigns) {
           receiptMessages = state.messages;
           receiptCampaigns = state.broadcastCampaigns;
-          const messages = new Map(state.messages.map(message => [message.id,message]));
+          const trackedMessageIds = new Set<string>();
+          for (const campaign of state.broadcastCampaigns) {
+            for (const item of campaign.items) {
+              if (item.messageId) trackedMessageIds.add(item.messageId);
+            }
+          }
+          const messages = trackedMessageIds.size
+            ? indexTrackedMessages(state.messages, trackedMessageIds)
+            : new Map();
           for (const campaign of state.broadcastCampaigns) for (const item of campaign.items) {
             if (!item.messageId) continue;
             const message = messages.get(item.messageId);
@@ -315,6 +331,18 @@ export function CampaignRunner() {
           return;
         }
 
+        // Yield briefly while the user is actively typing so persistence/decode does not stall keystrokes.
+        if (isComposerTypingBusy()) {
+          if (!typingYieldStartedAt) {
+            typingYieldStartedAt = Date.now();
+            return;
+          }
+          if (Date.now() - typingYieldStartedAt < 1500) {
+            return;
+          }
+        }
+        typingYieldStartedAt = 0;
+
         // 标记 sending
         state.patchBroadcastItem(campaign.id, item.id, {
           status: "sending",
@@ -340,9 +368,19 @@ export function CampaignRunner() {
         }
         const selectionState = useAppStore.getState();
         const selectedChat = selectionState.chats?.find(chat => chat.id === selectionState.selectedChatId);
-        // In the collapsed multi-account sidebar, keep the open transcript on this campaign's account.
+        // In the collapsed multi-account sidebar, keep the open transcript on this campaign's account
+        // unless a voice recording is active (switching chats cancels recording).
         const chatContactId = selectionState.chats.find(chat => chat.id === chatId)?.contactId || item.contactId;
-        if (selectedChat?.contactId === item.contactId) selectionState.setSelectedChat(chatId, accountId);
+        const alreadyViewingTargetChat =
+          selectedChat?.id === chatId &&
+          (selectedChat.accountId || selectedChat.phoneId) === accountId;
+        if (
+          selectedChat?.contactId === item.contactId &&
+          !alreadyViewingTargetChat &&
+          !isVoiceRecordingActive()
+        ) {
+          selectionState.setSelectedChat(chatId, accountId);
+        }
 
         const hasMedia = broadcastItemMedia(campaign, item).length > 0;
         let blockedByLock = false;

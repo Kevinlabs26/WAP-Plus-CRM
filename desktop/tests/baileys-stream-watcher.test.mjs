@@ -156,7 +156,7 @@ test("stream mode configures Rust push pumps with no setInterval and acks only a
         events: [{ type: "messages.sync", seq: 12, payload: { items: [{ id: "msg-1" }], live: true } }],
       },
     });
-    timers.find((t) => t.ms === 40).fn();
+    assert.equal(timers.filter((t) => t.ms === 40).length, 0);
     frames.shift()();
     await settle();
     assert.equal(ingested.flat().flatMap((e) => e.payload.items)[0].id, "msg-1");
@@ -167,7 +167,8 @@ test("stream mode configures Rust push pumps with no setInterval and acks only a
     assert.deepEqual(globalThis.streamAcks, [{ id: "wa-a", epoch: 1, cursor: 12 }]);
 
     handlers.get("wap:refresh-account-status")();
-    assert.equal(globalThis.streamRefreshes, 1);
+    handlers.get("online")();
+    assert.equal(globalThis.streamRefreshes, 2);
   } finally {
     globalThis.streamWatcherCleanup();
     assert.equal(globalThis.streamUnlistened, true);
@@ -264,5 +265,144 @@ test("backgrounded or unfocused windows ingest live events via microtask without
       delete globalThis.window.requestIdleCallback;
       delete globalThis.window.cancelIdleCallback;
     }
+  }
+});
+
+test("rejected or rewound stream acks retry without optimistic livelock and epoch bumps clear confirmed state", async () => {
+  const timers = [];
+  const frames = [];
+  const ackResponses = [() => Promise.reject(new Error("ipc busy")), (c) => Promise.resolve(c - 1), (c) => Promise.resolve(c)];
+  globalThis.streamEpochs = new Map([["wa-a", 1]]);
+  globalThis.streamSubscribers = [];
+  globalThis.streamConfigured = [];
+  globalThis.streamAcks = [];
+  globalThis.streamObservedStatuses = [];
+  globalThis.streamRefreshes = 0;
+
+  mocks["@/lib/baileysStreamClient"] = `export const isBaileysStreamEnabled = () => true;
+    export const getBaileysStreamIdentity = id => ({ accountId: id, sessionAccountId: id, phoneE164: '+12025550100', epoch: globalThis.streamEpochs.get(id) || 0 });
+    export const observePushedBaileysStatus = (_id, status) => status;
+    export const configureBaileysStream = async specs => { globalThis.streamConfigured.push(specs); };
+    export const acknowledgeBaileysStreamCursor = async (id, epoch, cursor) => { globalThis.streamAcks.push({ id, epoch, cursor }); return globalThis.nextAckHandler(cursor); };
+    export const refreshBaileysStream = async () => { globalThis.streamRefreshes += 1; };
+    export const subscribeBaileysStream = async handlers => { globalThis.streamHandlers = handlers; return () => {}; };`;
+
+  const rebuilt = await build({
+    entryPoints: [fileURLToPath(new URL("../src/components/bridge/BaileysWatcher.tsx", import.meta.url))],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "browser",
+    alias: { "@": fileURLToPath(new URL("../src", import.meta.url)) },
+    plugins: [
+      {
+        name: "stream-watcher-livelock-mocks",
+        setup(pluginBuild) {
+          pluginBuild.onResolve({ filter: /.*/ }, (args) =>
+            mocks[args.path] ? { path: args.path, namespace: "mock" } : undefined
+          );
+          pluginBuild.onLoad({ filter: /.*/, namespace: "mock" }, (args) => ({
+            contents: mocks[args.path],
+            loader: "js",
+          }));
+        },
+      },
+    ],
+  });
+  const { BaileysWatcher: LivelockWatcher } = await import(
+    "data:text/javascript;base64," + Buffer.from(rebuilt.outputFiles[0].text).toString("base64")
+  );
+
+  globalThis.window = {
+    setTimeout(fn, ms) {
+      timers.push({ fn, ms });
+      return timers.length;
+    },
+    clearTimeout() {},
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} };
+  globalThis.requestAnimationFrame = (fn) => {
+    frames.push(fn);
+    return frames.length;
+  };
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.sessionStorage = { getItem: () => "0", setItem() {} };
+  globalThis.streamState = {
+    hydrated: true,
+    uiReady: true,
+    activeNav: "chats",
+    settings: {
+      sendChannel: "baileys",
+      waAccounts: [{ id: "wa-a", label: "A", status: "connected" }],
+      activeAccountId: "wa-a",
+      liveBaileysAccountId: "wa-a",
+    },
+    phones: [],
+    contacts: [],
+    chats: [],
+    messages: [],
+    baileysUi: {},
+    ingestBridgeEvents: async () => {},
+    pushToast() {},
+    setBaileysUi() {},
+    setBaileysLoginOpen() {},
+    syncWhatsAppLabels() {},
+  };
+
+  let ackIdx = 0;
+  globalThis.nextAckHandler = (cursor) => ackResponses[Math.min(ackIdx++, ackResponses.length - 1)](cursor);
+
+  LivelockWatcher();
+  await settle();
+  try {
+    globalThis.streamHandlers.onEvents({
+      accountId: "wa-a",
+      sessionAccountId: "wa-a",
+      epoch: 1,
+      response: {
+        cursor: 20,
+        events: [{ type: "messages.sync", seq: 20, payload: { items: [{ id: "m-20" }], live: true } }],
+      },
+    });
+    frames.shift()();
+    await settle();
+    globalThis.streamFlushResolve();
+    await settle();
+    assert.equal(globalThis.streamAcks.length, 1);
+
+    // Retry #1 (2000ms) -> Rust returns lower saved cursor (19 < 20), so scheduler keeps retrying.
+    timers.filter((t) => t.ms === 2000).at(-1).fn();
+    await settle();
+    globalThis.streamFlushResolve();
+    await settle();
+    assert.equal(globalThis.streamAcks.length, 2);
+
+    // Retry #2 (2000ms) -> succeeds at 20.
+    timers.filter((t) => t.ms === 2000).at(-1).fn();
+    await settle();
+    globalThis.streamFlushResolve();
+    await settle();
+    assert.equal(globalThis.streamAcks.length, 3);
+    assert.equal(timers.filter((t) => t.ms === 2000).length, 2);
+
+    // Re-delivered durable batch at cursor <= saved (e.g. spool rewind) must still re-ack!
+    globalThis.streamHandlers.onEvents({
+      accountId: "wa-a",
+      sessionAccountId: "wa-a",
+      epoch: 1,
+      response: {
+        cursor: 15,
+        events: [{ type: "messages.sync", seq: 15, payload: { items: [{ id: "m-15" }], live: true } }],
+      },
+    });
+    frames.shift()();
+    await settle();
+    globalThis.streamFlushResolve();
+    await settle();
+    assert.equal(globalThis.streamAcks.at(-1).cursor, 15);
+  } finally {
+    globalThis.streamWatcherCleanup();
   }
 });

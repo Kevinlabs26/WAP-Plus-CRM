@@ -1,5 +1,5 @@
 (() => {
-  if (window.__wapMuse?.version === 10) return;
+  if (window.__wapMuse?.version === 11) return;
   let job = null;
   const originOK = () => location.origin === 'https://muse.ai';
   const classText = node => typeof node?.className === 'string' ? node.className : node?.getAttribute?.('class') || '';
@@ -51,28 +51,46 @@
     const fields = [...document.querySelectorAll('textarea')].filter(node => node.offsetParent !== null);
     return fields.length === 1 ? fields[0] : null;
   };
-  const clearInputDraft = () => {
-    const field = input();
+  const writeInputValue = (field, value) => {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
     if (!field || !setter) return false;
-    if (!field.value.trim()) return true;
-    setter.call(field, '');
+    try { field.focus?.(); } catch {}
+    setter.call(field, value);
+    if (typeof InputEvent === 'function') {
+      try {
+        field.dispatchEvent(new InputEvent('input', {
+          bubbles: true,
+          data: value,
+          inputType: value ? 'insertText' : 'deleteContentBackward',
+        }));
+      } catch {}
+    }
     field.dispatchEvent(new Event('input', { bubbles: true }));
     field.dispatchEvent(new Event('change', { bubbles: true }));
-    return !field.value.trim();
+    return true;
+  };
+  const clearInputDraft = () => {
+    const field = input();
+    if (!field) return false;
+    if (!field.value.trim()) return true;
+    return writeInputValue(field, '') && !field.value.trim();
   };
   const imageFileInput = () => {
     const fields = [...document.querySelectorAll('input[type="file"]')];
     const images = fields.filter(node => /image|\.(?:png|jpe?g|webp)/i.test(node.getAttribute('accept') || ''));
     return images.length === 1 ? images[0] : !images.length && fields.length === 1 ? fields[0] : null;
   };
-  const attachmentSnapshot = () => {
+  const composerRoot = () => {
     let root = input()?.parentElement;
     for (let depth = 0; root?.parentElement && depth < 6; depth++) {
       const parent = root.parentElement;
       if (parent === document.body || parent.querySelectorAll('textarea').length !== 1 || parent.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]').length) break;
       root = parent;
     }
+    return root || null;
+  };
+  const attachmentSnapshot = () => {
+    const root = composerRoot();
     if (!root) return null;
     const visible = node => node.isConnected !== false && node.offsetParent !== null;
     const label = node => `${node.getAttribute('aria-label') || ''} ${node.getAttribute('title') || ''} ${node.getAttribute('data-testid') || ''} ${node.innerText || ''}`;
@@ -105,11 +123,26 @@
       try { field.files = new DataTransfer().files; field.dispatchEvent(new Event('input', { bubbles: true })); field.dispatchEvent(new Event('change', { bubbles: true })); } catch {}
     }
   };
-  const send = () => {
-    const buttons = [...document.querySelectorAll('button,[role="button"]')].filter(node => node.offsetParent !== null
-      && /^(?:send(?:\b|$)|发送|傳送|envoyer(?:\b|$))/i.test(node.getAttribute('aria-label') || node.getAttribute('data-testid')?.replace(/^hatch-composer-/, '').replace(/-button$/, '') || node.innerText || ''));
-    return buttons.length === 1 ? buttons[0] : null;
+  const isVisibleControl = node => node.offsetParent !== null && !node.hidden && node.getAttribute?.('aria-hidden') !== 'true';
+  const isInsideBubble = node => Boolean(node?.closest?.('div[class*="hatch-chat-groupable-bubble"],[class*="hatch-user-bubble-bg"],[class*="hatch-agent-bubble-bg"]'));
+  const matchesSendLabel = node => /^(?:send(?:\b|$)|发送|傳送|envoyer(?:\b|$))/i.test(
+    (node.getAttribute?.('aria-label') || node.getAttribute?.('data-testid')?.replace(/^hatch-composer-/, '').replace(/-button$/, '') || node.innerText || '').trim()
+  );
+  const locateSendButton = () => {
+    const root = composerRoot();
+    // Prefer composer-scoped send controls and ignore any follow-up action buttons inside chat bubbles.
+    const testIdSelector = '[data-testid="hatch-composer-send-button"]';
+    const rootTestIds = root ? [...root.querySelectorAll(testIdSelector)].filter(isVisibleControl) : [];
+    const testIds = rootTestIds.length ? rootTestIds : [...document.querySelectorAll(testIdSelector)].filter(node => isVisibleControl(node) && !isInsideBubble(node));
+    if (testIds.length) return { button: testIds.length === 1 ? testIds[0] : null, count: testIds.length, scope: 'testid' };
+    if (root) {
+      const scoped = [...root.querySelectorAll('button,[role="button"]')].filter(node => isVisibleControl(node) && matchesSendLabel(node));
+      if (scoped.length) return { button: scoped.length === 1 ? scoped[0] : null, count: scoped.length, scope: 'composer' };
+    }
+    const globalMatches = [...document.querySelectorAll('button,[role="button"]')].filter(node => isVisibleControl(node) && !isInsideBubble(node) && matchesSendLabel(node));
+    return { button: globalMatches.length === 1 ? globalMatches[0] : null, count: globalMatches.length, scope: 'document' };
   };
+  const send = () => locateSendButton().button;
   function notice() {
     let text = document.body?.innerText || '';
     for (const bubble of bubbles()) { const content = bubble.innerText || ''; if (content) text = text.split(content).join(' '); }
@@ -248,12 +281,7 @@
       return { state: job.state };
     }
     try {
-      const field = input();
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
-      if (!field || !setter) return fail('Muse 输入框不可用');
-      setter.call(field, marked);
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-      field.dispatchEvent(new Event('change', { bubbles: true }));
+      if (!writeInputValue(input(), marked)) return fail('Muse 输入框不可用');
       return { state: job.state };
     } catch { return fail('无法填入 Muse 输入框，未重试'); }
   }
@@ -284,12 +312,7 @@
         job.deadline = Date.now()+30_000;
         return result();
       }
-      const field = input();
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
-      if (!field || !setter) return fail('Muse 输入框不可用');
-      setter.call(field, job.prompt);
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-      field.dispatchEvent(new Event('change', { bubbles: true }));
+      if (!writeInputValue(input(), job.prompt)) return fail('Muse 输入框不可用');
       job.referenceSources = preview.sources;
       delete job.referenceFiles;
       job.state = 'preparing';
@@ -305,15 +328,23 @@
           return result();
         }
       }
-      const button = send();
-      if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
+      const located = locateSendButton();
+      const button = located.button;
+      const isDisabled = Boolean(button && (button.disabled || button.getAttribute?.('aria-disabled') === 'true'));
+      if (button && !isDisabled) {
         job.state = 'generating';
         job.sent = true;
         job.mediaDeadline = Date.now() + 180_000;
         try { button.click(); } catch { return fail('Muse 发送结果不明，未重复发送'); }
         job.seenUser = bubbles().some(ourUser);
         if (job.seenUser && !job.path && threadPath(location.pathname)) job.path = location.pathname;
-      } else if (Date.now() > job.deadline) return fail('Muse 发送按钮尚未就绪，未发送');
+      } else if (Date.now() > job.deadline) {
+        clearInputDraft();
+        return fail(`Muse 发送按钮尚未就绪，未发送 [诊断: scope=${located.scope}, found=${located.count}, disabled=${isDisabled}]`);
+      } else if (isDisabled && !job.nudgeSent && Date.now() > job.deadline - 3500) {
+        job.nudgeSent = true;
+        writeInputValue(input(), job.prompt);
+      }
       return result();
     }
     const entries = bubbles(), index = entries.findLastIndex(ourUser);
@@ -399,5 +430,5 @@
       fail('已取消 Muse 生成');
     }
   }
-  window.__wapMuse = { version: 10, inspect, start, poll, recover, collect, cancel };
+  window.__wapMuse = { version: 11, inspect, start, poll, recover, collect, cancel };
 })();

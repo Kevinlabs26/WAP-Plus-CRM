@@ -6,6 +6,7 @@ import { continueOfflineCatchup } from "./offlineCatchup.mjs";
 import { hasPendingPhonePairing } from "./sessionActions.mjs";
 import { attachHistoryAndContactEvents } from "./sessionHistoryHandlers.mjs";
 import { attachRealtimeSocketHandlers } from "./sessionRealtimeHandlers.mjs";
+import { createSocketLivenessMonitor } from "./socketLiveness.mjs";
 import {
   buildSessionStatusPayload,
   collectSelfJidCandidates,
@@ -248,11 +249,34 @@ export function createSessionTransport(ctx) {
   async function dispose() {
     disposed = true;
     ++connectGeneration;
+    livenessMonitor.stop();
     clearAllTimers();
     await endSocketQuietly(true);
     eventStream.closeAll?.();
     await storage.closeStores();
   }
+
+  const livenessMonitor = createSocketLivenessMonitor({
+    getConnection: () => connection,
+    getSocket: () => socket,
+    isDisposed: () => disposed,
+    isPaused: () => storage.eventSpool.health.receivingPaused,
+    logger,
+    onStaleSocket: (reason) => {
+      if (disposed || storage.eventSpool.health.receivingPaused || connection !== "connected") return;
+      logger?.warn?.({ accountId, reason }, "Reconnecting stale WhatsApp socket");
+      reconnectAttempts = 0;
+      void connect({ clearAuth: false }).catch(() => {});
+    },
+    onWakeReconnect: () => {
+      if (disposed || storage.eventSpool.health.receivingPaused || connection !== "reconnecting") return;
+      reconnectAttempts = 0;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+      void connect({ clearAuth: false }).catch(() => {});
+    },
+  });
+  livenessMonitor.start();
 
   return {
     pauseForStorage, connect, dispose,

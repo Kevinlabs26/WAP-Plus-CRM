@@ -1525,11 +1525,11 @@ export function ChatPanel() {
   const {
     recording,
     voicePaused,
-    recordSec,
     beginVoice,
     toggleVoicePause,
     endVoice,
     readVoiceLevel,
+    readVoiceDuration,
     resetVoice,
   } = useVoiceRecording({
     chatId: selectedChatId || undefined,
@@ -1825,7 +1825,7 @@ export function ChatPanel() {
           setReplyTo={setReplyTo}
           recording={recording}
           voicePaused={voicePaused}
-          recordSec={recordSec}
+          readVoiceDuration={readVoiceDuration}
           onSend={composerOnSend}
           onSendQuickReply={composerOnSendQuickReply}
           onEditLatest={editLatestMessage}

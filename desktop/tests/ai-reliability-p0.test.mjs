@@ -104,6 +104,7 @@ const built = await build({
           "@/lib/aiConversationSummary": "export const refreshAiConversationSummary = async () => {};",
           "@/components/chat/sendTextMessage": `
             export const sendTextMessage = async (opts) => {
+              if (globalThis.p0BeforeSend) await globalThis.p0BeforeSend();
               if (opts.canSend && !opts.canSend()) return;
               globalThis.p0Sent.push(opts.text);
               opts.updateMessageDelivery(opts.msgId, { deliveryStatus: "sent" });
@@ -185,6 +186,84 @@ test("Muse queue wait time does not expire a freshly generated auto-reply", asyn
     await api.autoReplyInbound(inbound);
     assert.deepEqual(globalThis.p0Sent, ["Bonjour, je regarde cela tout de suite."]);
   } finally {
+    api.stopAutoReplies();
+    Date.now = originalNow;
+  }
+});
+
+test("slow auto-reply generation followed by rate-limit wait uses completion time for send expiry", async () => {
+  const originalNow = Date.now;
+  let now = Date.parse("2026-12-05T19:00:00Z");
+  Date.now = () => now;
+  const api = await import(
+    "data:text/javascript;base64," + Buffer.from(built.outputFiles[0].text).toString("base64")
+  );
+  try {
+    const inbound = {
+      id: "in-slow-send-1",
+      chatId: "chat-slow-send-1",
+      contactId: "c-slow",
+      accountId: "wa",
+      direction: "in",
+      body: "Bonjour",
+      sentAt: new Date(now).toISOString(),
+    };
+    const messages = [inbound];
+    globalThis.p0Sent = [];
+    globalThis.p0FlowState = {
+      settings: {
+        aiAutoReplyDisabled: false,
+        aiAutoReplyPaused: false,
+        aiAutoReplyIntervalMs: 5000,
+        leadInbox: { enabled: false, collectedChatIds: [], dismissedChatIds: [] },
+        aiProvider: "muse",
+        aiReplyMode: "auto",
+        sendChannel: "baileys",
+        liveBaileysAccountId: "wa",
+        activeAccountId: "wa",
+        waAccounts: [{ id: "wa", label: "WA", status: "connected" }],
+        chatFolders: [],
+        aiAutoReplyManualChatIds: [],
+      },
+      contacts: [{ id: "c-slow", accountId: "wa", name: "Bob", phone: "+33600000002" }],
+      chats: [{ id: "chat-slow-send-1", accountId: "wa", contactId: "c-slow" }],
+      messages,
+      messagesByChatId: { "chat-slow-send-1": messages },
+      baileysUi: { connection: "open" },
+      bridge: { connected: true },
+      draftReply: "",
+      updateSettings() {},
+      logActivity() {},
+      pushToast() {},
+      setDraftReply(value) { this.draftReply = value; },
+      patchMessage(id, patch) {
+        const idx = messages.findIndex((m) => m.id === id);
+        if (idx >= 0) messages[idx] = { ...messages[idx], ...patch };
+      },
+      enqueueOutgoingMessage(input) {
+        const msg = { id: "out-" + messages.length, sentAt: new Date(now).toISOString(), direction: "out", ...input };
+        messages.push(msg);
+        return msg.id;
+      },
+      updateMessageDelivery(id, patch) {
+        const idx = messages.findIndex((m) => m.id === id);
+        if (idx >= 0) messages[idx] = { ...messages[idx], ...patch };
+      },
+    };
+    globalThis.p0Generate = async (_c, _t, _s, opts) => {
+      opts.onMuseQueue(true);
+      // Active generation takes 3.5 minutes (< 5m max age).
+      now += 3.5 * 60_000;
+      return { source: "muse", fallback: false, suggestions: [{ text: "Merci, je vérifie votre commande." }] };
+    };
+    globalThis.p0BeforeSend = () => {
+      // Rate-limit wait adds another 2 minutes after completion (5.5m since start, only 2m since completion).
+      now += 2 * 60_000;
+    };
+    await api.autoReplyInbound(inbound);
+    assert.deepEqual(globalThis.p0Sent, ["Merci, je vérifie votre commande."]);
+  } finally {
+    delete globalThis.p0BeforeSend;
     api.stopAutoReplies();
     Date.now = originalNow;
   }

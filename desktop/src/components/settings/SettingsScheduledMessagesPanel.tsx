@@ -6,8 +6,10 @@ import type { ScheduledMessage, ScheduledMessageStatus } from "@/types/crm";
 import { useI18n, type TranslationKey } from "@/i18n";
 import { ChatScheduledMessageDialog } from "@/components/chat/ChatScheduledMessageDialog";
 import { ScheduledPlansPanel } from "./ScheduledPlansPanel";
+import { ScheduledPlanTemplatesPanel } from "./ScheduledPlanTemplatesPanel";
 import { ScheduledPlanDialog } from "@/components/chat/ScheduledPlanDialog";
 import { scheduledPlanMatchesFilter, type ScheduledPlanFilter } from "@/lib/scheduledPlans";
+import type { ScheduledPlanTemplate } from "@/lib/scheduledPlanTemplates";
 
 const FILTERS = ["active", "failed", "history", "all"] as const;
 
@@ -51,36 +53,58 @@ export function SettingsScheduledMessagesPanel() {
   const { t } = useI18n();
   const tasks = useAppStore(state => state.settings.scheduledMessages || []);
   const plans = useAppStore(state => state.settings.scheduledPlans || []);
+  const templates = useAppStore(state => state.settings.scheduledPlanTemplates || []);
   const [filter, setFilter] = useState<ScheduledPlanFilter>("active");
+  const [view, setView] = useState<"queue" | "templates">("queue");
   const [creating, setCreating] = useState(false);
+  const [selectedTemplate, setSelectedTemplate] = useState<ScheduledPlanTemplate | null>(null);
   const counts = useMemo(() => Object.fromEntries(FILTERS.map(value => [value,
     plans.filter(plan => scheduledPlanMatchesFilter(plan, value)).length + tasks.filter(task => matchesFilter(task, value)).length,
   ])), [plans, tasks]);
 
   return <div className="mx-auto max-w-5xl space-y-4">
-    {creating && <ScheduledPlanDialog onClose={() => setCreating(false)} />}
+    {creating && (
+      <ScheduledPlanDialog
+        initialTemplate={selectedTemplate || undefined}
+        onClose={() => { setCreating(false); setSelectedTemplate(null); }}
+      />
+    )}
     <header className="flex flex-wrap items-center justify-between gap-3">
       <h3 className="text-lg font-semibold text-zinc-100">{t("settingsScheduled.title")}</h3>
-      <Button variant="primary" className="shrink-0 whitespace-nowrap" onClick={() => { setFilter("active"); setCreating(true); }}>{t("planQueue.create")}</Button>
+      <Button variant="primary" className="shrink-0 whitespace-nowrap" onClick={() => { setSelectedTemplate(null); setView("queue"); setFilter("active"); setCreating(true); }}>{t("planQueue.create")}</Button>
     </header>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap gap-1">
-        {FILTERS.map(value => <Button key={value} size="sm" variant={filter === value ? "primary" : "ghost"}
-          aria-label={t(`settingsScheduled.filter.${value}`)} aria-pressed={filter === value} onClick={() => setFilter(value)}>
+        {FILTERS.map(value => <Button key={value} size="sm" variant={view === "queue" && filter === value ? "primary" : "ghost"}
+          aria-label={t(`settingsScheduled.filter.${value}`)} aria-pressed={view === "queue" && filter === value} onClick={() => { setView("queue"); setFilter(value); }}>
           {t(`settingsScheduled.filter.${value}`)} <span className="ml-1 tabular-nums">{counts[value]}</span>
         </Button>)}
+        <Button size="sm" variant={view === "templates" ? "primary" : "ghost"} aria-label={t("planTemplates.tab")} aria-pressed={view === "templates"} onClick={() => setView("templates")}>
+          {t("planTemplates.tab")} <span className="ml-1 tabular-nums">{templates.length}</span>
+        </Button>
       </div>
       <details className="text-xs text-zinc-500">
         <summary className="cursor-pointer">{t("planQueue.notes")}</summary>
         <p className="mt-2 max-w-xl leading-relaxed">{t("planQueue.rules")}</p>
       </details>
     </div>
-    <ScheduledPlansPanel filter={filter} onFilterChange={setFilter} />
-    <LegacyScheduledMessagesPanel filter={filter} onFilterChange={setFilter} />
-    {counts[filter] === 0 && <div className="rounded-lg border border-dashed border-zinc-700 px-5 py-10 text-center text-sm text-zinc-500">
-      <p>{t(filter === "active" ? "settingsScheduled.emptyActive" : "settingsScheduled.empty")}</p>
-      <p className="mt-2 text-xs">{t("planQueue.entryHint")}</p>
-    </div>}
+    {view === "templates" ? (
+      <ScheduledPlanTemplatesPanel
+        onUseTemplate={(template) => {
+          setSelectedTemplate(template);
+          setCreating(true);
+        }}
+      />
+    ) : (
+      <>
+        <ScheduledPlansPanel filter={filter} onFilterChange={setFilter} />
+        <LegacyScheduledMessagesPanel filter={filter} onFilterChange={setFilter} />
+        {counts[filter] === 0 && <div className="rounded-lg border border-dashed border-zinc-700 px-5 py-10 text-center text-sm text-zinc-500">
+          <p>{t(filter === "active" ? "settingsScheduled.emptyActive" : "settingsScheduled.empty")}</p>
+          <p className="mt-2 text-xs">{t("planQueue.entryHint")}</p>
+        </div>}
+      </>
+    )}
   </div>;
 }
 

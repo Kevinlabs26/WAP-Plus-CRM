@@ -9,6 +9,7 @@ import { createScheduledPlanRunner } from "@/lib/scheduledPlanRunner";
 import { translateCurrent, type TranslationKey } from "@/i18n";
 import { isDataRestoreActive } from "@/store/restoreGuard";
 import { isAppLockActive } from "@/lib/appLockRuntime";
+import { isComposerTypingBusy } from "@/lib/composerActivity";
 
 export function ScheduledPlanWatcher() {
   useEffect(() => {
@@ -86,7 +87,18 @@ export function ScheduledPlanWatcher() {
           lastError: error?.startsWith("planQueue.") ? translateCurrent(error as TranslationKey) : error, nextAttemptAt: undefined });
       },
     });
-    const timer = window.setInterval(() => void runner.tick(), 1000);
+    let typingYieldStartedAt = 0;
+    const timer = window.setInterval(() => {
+      if (isComposerTypingBusy()) {
+        if (!typingYieldStartedAt) {
+          typingYieldStartedAt = Date.now();
+          return;
+        }
+        if (Date.now() - typingYieldStartedAt < 1500) return;
+      }
+      typingYieldStartedAt = 0;
+      void runner.tick();
+    }, 1000);
     void runner.tick();
     return () => { runner.stop(); window.clearInterval(timer); void flushPersist(() => useAppStore.getState()).catch(() => undefined); };
   }, []);

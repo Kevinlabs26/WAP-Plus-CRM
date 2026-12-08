@@ -846,3 +846,63 @@ test('automatic follow-ups continue after server, delivered, read or played rece
 test('scheduled outreach waits for the new local day schedule after midnight',async()=>{const h=await fixture();try{const rule=h.state.settings.chatFolders.find(f=>f.id==='folder').aiOutreach;rule.time='22:55';rule.timeZone='Europe/Paris';h.advance(Date.parse('2026-11-06T23:06:00Z')-h.now);assert.equal(h.api.outreachRunClock(rule,h.now).day,'2026-11-07');assert.equal(h.api.inspectOutreachCandidate(h.state,'folder','chat',h.now).reason,'not_time');assert.equal(h.api.nextOutreachWindow(rule,h.now),Date.parse('2026-11-07T21:55:00Z'));assert.equal(h.calls,0);}finally{h.close();}});
 
 test('legacy allocation fields cannot reroute the current conversation to another account',async()=>{const h=await fixture();try{const folder=h.state.settings.chatFolders.find(f=>f.id==='folder');folder.scope={type:'all'};folder.aiOutreach.firstContactAssignments={':12025550101':'b'};const candidate=h.api.inspectOutreachCandidate(h.state,'folder','chat',h.now);assert.equal(candidate.candidate.accountId,'a');assert.equal(h.state.chats[0].accountId,'a');assert.equal(h.calls,0);}finally{h.close();}});
+
+test('automatic follow-ups back off exponentially on transient errors and trip circuit breaker on login/quota failures',async()=>{
+  // Part 1: exponential backoff (60s -> 120s) on transient Muse failures.
+  const h1=await fixture('auto');try{
+    let attempts1=0;
+    Object.assign(h1.state.settings,{aiReplyMode:'auto',aiAutoFollowUpEnabled:true,aiAutoFollowUpEnabledAt:h1.now-180_000,aiAutoFollowUpDelaysMinutes:[1]});
+    const base={chatId:'chat',contactId:'person',accountId:'a'};
+    globalThis.outreachPatch({messages:[
+      {...base,id:'inbound',direction:'in',body:'Hello',sentAt:new Date(h1.now-150_000).toISOString()},
+      {...base,id:'first',direction:'out',body:'Hi there!',sentAt:new Date(h1.now-120_000).toISOString(),deliveryStatus:'sent',systemKind:'ai_auto_reply',aiAutoFollowUpRootId:'inbound',aiAutoFollowUpSentAt:h1.now-120_000},
+    ]});
+    globalThis.outreachMuse=async()=>{attempts1++;throw new Error('Muse 后台连接超时');};
+    await h1.api.tickAiAutoFollowUps();
+    assert.equal(attempts1,1);
+    h1.advance(60_000);
+    await h1.api.tickAiAutoFollowUps();
+    assert.equal(attempts1,2);
+    h1.advance(60_000);
+    await h1.api.tickAiAutoFollowUps();
+    assert.equal(attempts1,2,'second failure backs off for 120s, so 60s tick is skipped');
+    h1.advance(60_000);
+    await h1.api.tickAiAutoFollowUps();
+    assert.equal(attempts1,3,'retries once full 120s backoff elapses');
+  }finally{h1.close();}
+
+  // Part 2: login/quota errors short-circuit the tick and block after 3 account-action failures.
+  const h2=await fixture('auto');try{
+    let attempts2=0;
+    Object.assign(h2.state.settings,{aiReplyMode:'auto',aiAutoFollowUpEnabled:true,aiAutoFollowUpEnabledAt:h2.now-180_000,aiAutoFollowUpDelaysMinutes:[1]});
+    h2.state.contacts.push({...h2.state.contacts[0],id:'person-2',phone:'+12025550199'});
+    h2.state.chats.push({...h2.state.chats[0],id:'chat-2',contactId:'person-2'});
+    globalThis.outreachPatch({messages:[
+      {chatId:'chat',contactId:'person',accountId:'a',id:'in-1',direction:'in',body:'Hello 1',sentAt:new Date(h2.now-150_000).toISOString()},
+      {chatId:'chat',contactId:'person',accountId:'a',id:'out-1',direction:'out',body:'Reply 1',sentAt:new Date(h2.now-120_000).toISOString(),deliveryStatus:'sent',systemKind:'ai_auto_reply',aiAutoFollowUpRootId:'in-1',aiAutoFollowUpSentAt:h2.now-120_000},
+      {chatId:'chat-2',contactId:'person-2',accountId:'a',id:'in-2',direction:'in',body:'Hello 2',sentAt:new Date(h2.now-150_000).toISOString()},
+      {chatId:'chat-2',contactId:'person-2',accountId:'a',id:'out-2',direction:'out',body:'Reply 2',sentAt:new Date(h2.now-120_000).toISOString(),deliveryStatus:'sent',systemKind:'ai_auto_reply',aiAutoFollowUpRootId:'in-2',aiAutoFollowUpSentAt:h2.now-120_000},
+    ]});
+    globalThis.outreachMuse=async()=>{attempts2++;throw new Error('请先登录 Muse 网页版');};
+    await h2.api.tickAiAutoFollowUps();
+    assert.equal(attempts2,1,'same tick stops immediately after account-action failure');
+    h2.advance(60_000);
+    await h2.api.tickAiAutoFollowUps();
+    assert.equal(attempts2,2,'chat remains in 15m backoff while chat-2 gets checked once and trips');
+    h2.advance(15*60_000);
+    await h2.api.tickAiAutoFollowUps();
+    assert.equal(attempts2,3,'chat retries after 15m and trips the tick before chat-2');
+    h2.advance(15*60_000);
+    await h2.api.tickAiAutoFollowUps();
+    assert.equal(attempts2,4,'chat hits its 3rd failure and is blocked while breaking the tick');
+    h2.advance(15*60_000);
+    await h2.api.tickAiAutoFollowUps();
+    assert.equal(attempts2,5,'chat is skipped while chat-2 runs its 2nd attempt');
+    h2.advance(15*60_000);
+    await h2.api.tickAiAutoFollowUps();
+    assert.equal(attempts2,6,'chat-2 hits its 3rd failure and is now blocked');
+    h2.advance(15*60_000);
+    await h2.api.tickAiAutoFollowUps();
+    assert.equal(attempts2,6,'both chats remain permanently blocked after 3 account-action failures');
+  }finally{h2.close();}
+});

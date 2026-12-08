@@ -9,7 +9,7 @@ import type { VoiceRecordResult } from "@/lib/voiceRecord";
 type FinishVoiceRecordingDeps = {
   pushToast: AppState["pushToast"];
   setRecording: (recording: boolean) => void;
-  setRecordSec: (seconds: number) => void;
+  setRecordSec?: (seconds: number) => void;
   setSending: (sending: boolean) => void;
   resolveRecipient: () => {
     contact: { id: string } | null;
@@ -33,13 +33,13 @@ export async function finishVoiceRecording(
 ) {
   if (!session) {
     deps.setRecording(false);
-    deps.setRecordSec(0);
+    deps.setRecordSec?.(0);
     return;
   }
   if (!send) {
     if ("cancel" in session) session.cancel();
     deps.setRecording(false);
-    deps.setRecordSec(0);
+    deps.setRecordSec?.(0);
     deps.pushToast(translateCurrent("runtime.recordCancelled"), "info");
     return;
   }
@@ -119,7 +119,7 @@ export async function finishVoiceRecording(
     }
     deps.pushToast(message, "error");
   } finally {
-    deps.setRecordSec(0);
+    deps.setRecordSec?.(0);
     deps.setSending(false);
   }
 }

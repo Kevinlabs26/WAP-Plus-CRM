@@ -169,6 +169,21 @@ pub(crate) fn should_recycle_stalled_window(
         || error.contains("Muse 自动重连失败")
 }
 
+/// Decides whether a failed unsubmitted background Muse window stuck on login should be destroyed.
+pub(crate) fn should_recycle_unauthenticated_background_window(
+    error: &str,
+    may_have_submitted: bool,
+    background_only: bool,
+) -> bool {
+    if may_have_submitted || !background_only {
+        return false;
+    }
+    error.contains("请先登录 Muse 网页版")
+        || error.contains("请先在 Muse 窗口完成登录")
+        || error.contains("请在 Muse 窗口完成登录")
+        || error.contains("Muse 当前需要登录")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +227,31 @@ mod tests {
         ));
         assert!(!should_recycle_stalled_window(
             "请先在 Muse 窗口完成登录",
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn unauthenticated_background_window_recycling_only_targets_unsubmitted_hidden_login_errors() {
+        for message in [
+            "请先登录 Muse 网页版",
+            "请先在 Muse 窗口完成登录",
+            "请在 Muse 窗口完成登录",
+            "Muse 当前需要登录，请在 AI 设置中打开 Muse 完成登录",
+        ] {
+            assert!(should_recycle_unauthenticated_background_window(
+                message, false, true
+            ));
+            assert!(!should_recycle_unauthenticated_background_window(
+                message, true, true
+            ));
+            assert!(!should_recycle_unauthenticated_background_window(
+                message, false, false
+            ));
+        }
+        assert!(!should_recycle_unauthenticated_background_window(
+            "Muse 网页提示额度不足，请在 Muse 窗口查看",
             false,
             true
         ));

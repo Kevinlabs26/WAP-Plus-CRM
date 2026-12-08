@@ -17,6 +17,7 @@ const mocks = {
 const result = await build({
   stdin: { contents: `export {CampaignRunner} from './src/components/bridge/CampaignRunner.tsx';
     export {setAppLockActive} from './src/lib/appLockRuntime.ts';
+    export {setVoiceRecordingActive,clearVoiceRecordingActive} from './src/lib/composerActivity.ts';
     export {withSendGate} from './src/channels/sendGate.ts';export {clearRateLimitState,globalSendReadyAt,recordSend} from './src/channels/rateLimit.ts';`, resolveDir: fileURLToPath(new URL("../", import.meta.url)) },
   bundle: true, format: "esm", platform: "browser", write: false,
   alias: { "@": fileURLToPath(new URL("../src", import.meta.url)) },
@@ -25,7 +26,7 @@ const result = await build({
     b.onLoad({ filter: /.*/, namespace: "mock" }, a => ({ contents: mocks[a.path] }));
   } }],
 });
-const { CampaignRunner, setAppLockActive, withSendGate, clearRateLimitState, globalSendReadyAt, recordSend } = await import("data:text/javascript;base64," + Buffer.from(result.outputFiles[0].text+'\n//# sourceURL=campaign-safety-test.js').toString("base64"));
+const { CampaignRunner, setAppLockActive, setVoiceRecordingActive, clearVoiceRecordingActive, withSendGate, clearRateLimitState, globalSendReadyAt, recordSend } = await import("data:text/javascript;base64," + Buffer.from(result.outputFiles[0].text+'\n//# sourceURL=campaign-safety-test.js').toString("base64"));
 const settle = () => new Promise(setImmediate);
 
 test('a matching late receipt updates broadcast history without resending or adopting another account receipt',async()=>{
@@ -430,3 +431,29 @@ for (const kind of ["text", "image", "document", "voice"]) {
     }finally{env.cleanup();}
   });
 }
+
+test("campaign does not switch the selected chat while a voice recording is active", async () => {
+  const env = setup("text");
+  const selectedCalls = [];
+  const owner = {};
+  try {
+    env.set({
+      selectedChatId: "chat-other",
+      chats: [
+        { id: "chat-other", contactId: "customer", accountId: "wa-b", hasMessageHistory: false },
+        { id: "chat-wa-a", contactId: "customer", accountId: "wa-a", hasMessageHistory: true, lastMessageDirection: "in", updatedAt: new Date().toISOString() },
+      ],
+      contacts: [{ id: "customer", phone: "+12025550100", accountId: "wa-a" }],
+      ensureChatForContact: () => "chat-wa-a",
+      setSelectedChat: (...args) => selectedCalls.push(args),
+    });
+    setVoiceRecordingActive(owner, true);
+    CampaignRunner();
+    await settle();
+    assert.equal(env.sends.length, 1);
+    assert.deepEqual(selectedCalls, []);
+  } finally {
+    clearVoiceRecordingActive();
+    env.cleanup();
+  }
+});

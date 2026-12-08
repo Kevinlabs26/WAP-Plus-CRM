@@ -1,5 +1,21 @@
 import { activePlanStep, inQuietHours, planSteps, reconcileScheduledPlanReceipt, scheduledPlanCanTakeTurn, scheduledPlanOrder, SCHEDULED_START_GRACE_MS, type ScheduledPlan, type ScheduledPlanItem } from "./scheduledPlans";
 import type { Message } from "../types/crm";
+import { indexTrackedMessages } from "./messageLookupIndex";
+
+function collectPlanTrackedIds(plans: readonly ScheduledPlan[]): Set<string> {
+  const trackedIds = new Set<string>();
+  for (const plan of plans) {
+    for (const item of plan.items) {
+      if (item.messageId) trackedIds.add(item.messageId);
+      if (item.messageIds) {
+        for (const id of item.messageIds) {
+          if (id) trackedIds.add(id);
+        }
+      }
+    }
+  }
+  return trackedIds;
+}
 
 export type ScheduledPlanSendResult = { ok: boolean; error?: string; message?: string; retryAfterMs?: number; uncertain?: boolean; remoteId?: string; remoteJid?: string; deferredForLock?: boolean };
 type Dependencies = {
@@ -30,12 +46,33 @@ export function createScheduledPlanRunner(deps: Dependencies) {
       error: "planQueue.missingTarget" };
   };
   let receiptSource: Message[] | undefined;
+  let receiptLength = -1;
+  let indexedTrackedIds = new Set<string>();
   let receipts = new Map<string, Message>();
   const reconcile = (plan: ScheduledPlan) => {
     const messages = deps.messages?.();
-    if (messages !== receiptSource) {
+    let needsReindex =
+      messages !== receiptSource || (messages?.length ?? 0) !== receiptLength;
+    if (!needsReindex && messages?.length) {
+      for (const item of plan.items) {
+        if (item.messageId && !indexedTrackedIds.has(item.messageId)) {
+          needsReindex = true;
+          break;
+        }
+        if (item.messageIds?.some((id) => id && !indexedTrackedIds.has(id))) {
+          needsReindex = true;
+          break;
+        }
+      }
+    }
+    if (needsReindex) {
       receiptSource = messages;
-      receipts = new Map(messages?.map(message => [message.id, message]));
+      receiptLength = messages?.length ?? 0;
+      const trackedIds = collectPlanTrackedIds(deps.plans());
+      indexedTrackedIds = trackedIds;
+      receipts = messages?.length
+        ? indexTrackedMessages(messages, trackedIds)
+        : new Map();
     }
     const items = plan.items.map(item => {
       if (!item.messageId && !item.messageIds?.length) return item;

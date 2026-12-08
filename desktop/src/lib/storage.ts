@@ -59,27 +59,44 @@ async function tryInvokeOk(
   }
 }
 
-function normalizeSnapshotText(value: unknown): unknown {
-  if (typeof value === "string") return value.replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
+const ASCII_BASE64_DATA_URL_PREFIX_RE = /^data:[ -~]{1,120};base64,/i;
+
+/** Normalizes lone UTF-16 surrogates for Rust JSON while skipping large ASCII Base64 data URLs. */
+export function normalizeSnapshotText(value: unknown): unknown {
+  if (typeof value === "string") {
+    if (!value) return value;
+    if (
+      value.length > 256 &&
+      ASCII_BASE64_DATA_URL_PREFIX_RE.test(value.slice(0, 130))
+    ) {
+      return value;
+    }
+    return value.replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
+  }
   if (!value || typeof value !== "object") return value;
   if (Array.isArray(value)) {
-    let changed = false;
-    const items = value.map(item => {
-      const normalized = normalizeSnapshotText(item);
-      if (normalized !== item) changed = true;
-      return normalized;
-    });
-    return changed ? items : value;
+    let normalizedArray: unknown[] | undefined;
+    for (let index = 0; index < value.length; index++) {
+      const entry = value[index];
+      const normalizedEntry = normalizeSnapshotText(entry);
+      if (normalizedEntry !== entry) {
+        normalizedArray ??= value.slice();
+        normalizedArray[index] = normalizedEntry;
+      }
+    }
+    return normalizedArray ?? value;
   }
-  let copy: Record<string, unknown> | undefined;
-  for (const [key, item] of Object.entries(value)) {
-    const normalized = normalizeSnapshotText(item);
-    if (normalized !== item) {
-      copy ??= { ...value };
-      copy[key] = normalized;
+  const sourceRecord = value as Record<string, unknown>;
+  let normalizedRecord: Record<string, unknown> | undefined;
+  for (const propertyKey of Object.keys(sourceRecord)) {
+    const entry = sourceRecord[propertyKey];
+    const normalizedEntry = normalizeSnapshotText(entry);
+    if (normalizedEntry !== entry) {
+      normalizedRecord ??= { ...sourceRecord };
+      normalizedRecord[propertyKey] = normalizedEntry;
     }
   }
-  return copy ?? value;
+  return normalizedRecord ?? value;
 }
 
 async function saveSqliteSnapshot(snapshot: Record<string, unknown>): Promise<void> {

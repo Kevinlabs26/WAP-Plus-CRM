@@ -6,11 +6,14 @@ import type { BridgeEvent } from "@/lib/bridge";
 import { useAppStore } from "@/store/appStore";
 import { flushPersist, prunePersistedMessageMemory } from "@/store/persist";
 import {
+  acknowledgeCursorSnapshot,
+  collectReadyCursorCommits,
   computeSavedPrefix,
   countBatchItems,
   hasPendingUserInput,
   isWindowBackgrounded,
   splitLargeEvents,
+  type PendingCursorEntry,
 } from "./baileysIngestQueueHelpers";
 
 export {
@@ -25,7 +28,7 @@ export interface IngestSchedulerDeps {
   pushToast: (message: string, tone?: "info" | "success" | "error") => void;
   getSessionEpoch: (accountId: string) => number;
   readSavedCursor: (accountId: string) => number;
-  commitSavedCursor: (accountId: string, epoch: number, cursor: number) => void | Promise<unknown>;
+  commitSavedCursor: (accountId: string, epoch: number, cursor: number) => void | number | Promise<number | void>;
   onHistoryComplete: (accountId: string) => void;
 }
 
@@ -40,7 +43,7 @@ export function createBaileysIngestScheduler(deps: IngestSchedulerDeps) {
   let ingestQueue: BridgeEvent[][] = [];
   let realtimeIngestQueue: BridgeEvent[][] = [];
   // Persist cursors only after events reach the store and flushPersist succeeds.
-  const pendingCursorByAccount = new Map<string, number>();
+  const pendingCursorByAccount = new Map<string, PendingCursorEntry>();
   const pendingHistoryComplete = new Map<string, number>();
   const INGEST_CHUNK_SIZE = 4;
   let ingestInFlight = false;
@@ -58,54 +61,34 @@ export function createBaileysIngestScheduler(deps: IngestSchedulerDeps) {
     ]);
 
   const commitPendingCursors = () => {
-    if (
-      cancelled ||
-      checkpointInFlight ||
-      checkpointRetryTimer != null ||
-      !pendingCursorByAccount.size ||
-      !useAppStore.getState().hydrated
-    ) {
+    if (cancelled || checkpointInFlight || checkpointRetryTimer != null || !pendingCursorByAccount.size || !useAppStore.getState().hydrated) {
       return;
     }
-    const cursorSnapshot = new Map(
-      [...pendingCursorByAccount]
-        .map(([accountId, cursor]): [string, number] => [accountId, savedPrefix(accountId, cursor)])
-        .filter(([accountId, cursor]) => cursor > deps.readSavedCursor(accountId))
-    );
+    const cursorSnapshot = collectReadyCursorCommits(pendingCursorByAccount, savedPrefix, deps.readSavedCursor);
     if (!cursorSnapshot.size) return;
     checkpointInFlight = true;
     let retryDelay = 0;
     const epochs = new Map([...cursorSnapshot.keys()].map((id) => [id, deps.getSessionEpoch(id)]));
     void flushPersist(() => useAppStore.getState())
-      .then(() => {
+      .then(async () => {
         if (cancelled) return;
-        for (const [accountId, cursor] of cursorSnapshot) {
-          const epoch = epochs.get(accountId);
-          if (epoch !== undefined && epoch === deps.getSessionEpoch(accountId)) {
-            void Promise.resolve(deps.commitSavedCursor(accountId, epoch, cursor)).catch(() => undefined);
-            if (pendingCursorByAccount.get(accountId) === cursor) {
-              pendingCursorByAccount.delete(accountId);
-            }
-            const completeAt = pendingHistoryComplete.get(accountId);
-            if (completeAt !== undefined && completeAt <= cursor) {
-              pendingHistoryComplete.delete(accountId);
-              deps.onHistoryComplete(accountId);
-            }
-          }
-        }
-        if (!pendingCursorByAccount.size) {
-          prunePersistedMessageMemory(useAppStore.getState, useAppStore.setState);
-        }
+        retryDelay = await acknowledgeCursorSnapshot({
+          cursorSnapshot,
+          epochs,
+          pendingCursorByAccount,
+          pendingHistoryComplete,
+          isCancelled: () => cancelled,
+          getSessionEpoch: deps.getSessionEpoch,
+          commitSavedCursor: deps.commitSavedCursor,
+          onHistoryComplete: deps.onHistoryComplete,
+        });
+        if (!pendingCursorByAccount.size) prunePersistedMessageMemory(useAppStore.getState, useAppStore.setState);
       })
-      .catch(() => {
-        retryDelay = 15_000;
-      })
+      .catch(() => { retryDelay = 15_000; })
       .finally(() => {
         checkpointInFlight = false;
-        const hasMore = [...pendingCursorByAccount].some(
-          ([accountId, cursor]) => savedPrefix(accountId, cursor) > deps.readSavedCursor(accountId)
-        );
-        if (cancelled || !pendingCursorByAccount.size || !hasMore) return;
+        const nextReady = collectReadyCursorCommits(pendingCursorByAccount, savedPrefix, deps.readSavedCursor);
+        if (cancelled || !nextReady.size) return;
         checkpointRetryTimer = window.setTimeout(() => {
           checkpointRetryTimer = null;
           commitPendingCursors();
@@ -140,7 +123,7 @@ export function createBaileysIngestScheduler(deps: IngestSchedulerDeps) {
         if (!cancelled) void pumpIngestQueue();
       });
     } else if (typeof window.requestIdleCallback === "function") {
-      ingestIdle = window.requestIdleCallback(pumpIngestQueue, { timeout: realtimePending ? 50 : 500 });
+      ingestIdle = window.requestIdleCallback(pumpIngestQueue, { timeout: realtimePending ? 20 : 500 });
     } else {
       ingestFrame = requestAnimationFrame(pumpIngestQueue);
     }
@@ -236,7 +219,7 @@ export function createBaileysIngestScheduler(deps: IngestSchedulerDeps) {
   const queueEvents = (events: BridgeEvent[]) => {
     if (!events.length || cancelled) return;
     pendingEvents.push(...events);
-    if (isWindowBackgrounded() && hasRealtimeIngestEvents(events)) {
+    if (hasRealtimeIngestEvents(events)) {
       if (eventFlushTimer != null) {
         window.clearTimeout(eventFlushTimer);
         eventFlushTimer = null;
@@ -259,7 +242,11 @@ export function createBaileysIngestScheduler(deps: IngestSchedulerDeps) {
     queueEvents,
     queueIngestBatch,
     markPendingCursor(accountId: string, cursor: number) {
-      pendingCursorByAccount.set(accountId, Math.max(pendingCursorByAccount.get(accountId) || 0, cursor));
+      const previous = pendingCursorByAccount.get(accountId);
+      pendingCursorByAccount.set(accountId, {
+        cursor: Math.max(previous?.cursor || 0, cursor),
+        needsAck: true,
+      });
     },
     hasPendingCursor(accountId: string) {
       return pendingCursorByAccount.has(accountId);
@@ -278,7 +265,7 @@ export function createBaileysIngestScheduler(deps: IngestSchedulerDeps) {
         realtime: realtimeIngestQueue.length,
         inFlight: ingestInFlightEvents.map((e) => ({ type: e.type, seq: e.seq, account: e.deviceId })),
         checkpointInFlight,
-        cursors: Object.fromEntries(pendingCursorByAccount),
+        cursors: Object.fromEntries([...pendingCursorByAccount].map(([id, entry]) => [id, entry.cursor])),
         first: ingestQueue.slice(0, 2).map((c) => c.map((e) => ({ type: e.type, seq: e.seq, account: e.deviceId }))),
       };
     },

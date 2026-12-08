@@ -92,6 +92,7 @@ export type SettingsSafeExport = {
   scheduledMessages: AppSettings["scheduledMessages"];
   groupWelcomeRules: AppSettings["groupWelcomeRules"];
   scheduledPlans: AppSettings["scheduledPlans"];
+  scheduledPlanTemplates: AppSettings["scheduledPlanTemplates"];
   /** 账号槽：去掉大体量 data: 头像，恢复后可重拉 */
   waAccounts: WaAccount[];
   activeAccountId: string;
@@ -221,6 +222,7 @@ export function buildSettingsSafe(settings: AppSettings): SettingsSafeExport {
     scheduledMessages: settings.scheduledMessages || [],
     groupWelcomeRules: normalizeGroupWelcomeRules(settings.groupWelcomeRules),
     scheduledPlans: settings.scheduledPlans || [],
+    scheduledPlanTemplates: settings.scheduledPlanTemplates || [],
     waAccounts: stripAccountAvatars(settings.waAccounts || []),
     activeAccountId: settings.activeAccountId,
     liveBaileysAccountId: settings.liveBaileysAccountId,
@@ -765,7 +767,7 @@ export function parseBackupJson(raw: unknown): ParsedBackup {
     const allowed = [
       "quickReplies", "quickReplyCustomCategories", "quickReplyRemovedCategories", "quickReplyCategoryLabels", "quickReplyCategoryOrder", "quickReplyPinnedIds", "quickReplyRecentIds", "composerQuickAccessTabs", "translateTargetLang", "enterTranslateSend", "myLang",
       "voiceInputLang", "aiTimeZone", "leadInbox", "chatFolders", "chatFolderClones", "aiPromptFolders", "aiPromptTemplates", "aiPromptPlans", "aiPromptPlanByChat", "aiPlaybooks", "aiPlaybookPlans", "aiPlaybookBindings", "aiPlaybookMuseMode", "broadcastThemes", "imagePromptTemplates", "aiContextMode", "aiOutreachRuns", "aiOutreachPaused", "aiOutreachExcludedRecipients",
-      "aiReplyTaskRecords", "aiTaskDismissedIds", "scheduledMessages", "groupWelcomeRules", "scheduledPlans", "waAccounts", "accountViewMode", "historySyncNote",
+      "aiReplyTaskRecords", "aiTaskDismissedIds", "scheduledMessages", "groupWelcomeRules", "scheduledPlans", "scheduledPlanTemplates", "waAccounts", "accountViewMode", "historySyncNote",
       "aiAutoFollowUpDelaysMinutes",
       "historySyncNoteByAccountId", "internalNotesByKey", "chatBackground",
       "salesStageLabels", "salesStageOrder", "theme", "folderDefaultColor", "folderColorDepth", "folderRowDensity", "showContactTagsInChatList",

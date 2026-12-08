@@ -137,3 +137,30 @@ test('losing protection storage after transmission marks the result uncertain an
  assert.equal((await withSendGate({accountId:'disk-failed'},{},async()=>({ok:true}),20)).ok,true);
  }finally{globalThis.localStorage=storage;clearRateLimitState();}
 });
+
+test('batch cooldown does not block manual replies or voice sends while keeping batch gaps and shared quotas',async()=>{
+ setup();const realNow=Date.now;let now=Date.parse('2026-10-31T10:00:00Z');Date.now=()=>now;
+ config={
+  rateLimitEnabled:true,
+  blockSendWhenOverheated:false,
+  globalMinGapSec:2,
+  rateJitterSec:0,
+  rateLimits:{perPhonePerMinute:2,perPhonePerHour:10,minIntervalSec:4},
+ };
+ try{
+  assert.equal((await withSendGate({accountId:'a',phoneE164:'+12025550101'},config,async()=>({ok:true}),30)).ok,true);
+  now+=4000;
+  // Manual send on another account uses manual 2s global gap, not the 30s batch ceiling.
+  assert.equal((await withSendGate({accountId:'b',phoneE164:'+12025550102'},config,async()=>({ok:true}))).ok,true);
+  // Second batch send is still blocked by the 30s batch ceiling.
+  const blockedBatch=await withSendGate({accountId:'b',phoneE164:'+12025550103'},config,async()=>({ok:true}),30);
+  assert.equal(blockedBatch.ok,false);assert.equal(blockedBatch.gate.error,'rate_limited');
+  now+=5000;
+  // Manual send on account a is allowed once manual 4s interval + 2s global gap pass.
+  assert.equal((await withSendGate({accountId:'a',phoneE164:'+12025550104'},config,async()=>({ok:true}))).ok,true);
+  // Shared per-minute quota (2/min on account a: 1 batch + 1 manual) still enforces rate limits after batch gap clears.
+  now+=30000;
+  const quotaBlocked=await withSendGate({accountId:'a',phoneE164:'+12025550105'},config,async()=>({ok:true}),30);
+  assert.equal(quotaBlocked.ok,false);assert.match(quotaBlocked.gate.reason,/每分钟/);
+ }finally{Date.now=realNow;}
+});

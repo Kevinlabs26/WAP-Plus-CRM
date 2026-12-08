@@ -1,6 +1,7 @@
 // Pure batching, cursor storage, and typing-input helper utilities for Baileys ingest.
 
 import type { BridgeEvent } from "@/lib/bridge";
+export { isWindowBackgrounded } from "@/lib/windowFocus";
 
 export const DURABLE_EVENT_TYPES = new Set([
   "messages.sync",
@@ -97,12 +98,64 @@ export function splitLargeEvents(events: BridgeEvent[], chunkSize: number): Brid
   return chunks;
 }
 
-export function isWindowBackgrounded(): boolean {
-  return (
-    typeof document !== "undefined" &&
-    (Boolean(document.hidden) ||
-      (typeof document.hasFocus === "function" && !document.hasFocus()))
+export interface PendingCursorEntry {
+  cursor: number;
+  needsAck: boolean;
+}
+
+/** Collect durable cursors ready to checkpoint, including re-delivered batches needing ack recovery. */
+export function collectReadyCursorCommits(
+  pendingCursorByAccount: ReadonlyMap<string, PendingCursorEntry>,
+  computePrefix: (accountId: string, cursor: number) => number,
+  readSavedCursor: (accountId: string) => number
+): Map<string, number> {
+  const ready = new Map<string, number>();
+  for (const [accountId, entry] of pendingCursorByAccount) {
+    const prefix = computePrefix(accountId, entry.cursor);
+    if (prefix <= 0) continue;
+    const saved = readSavedCursor(accountId);
+    if (prefix > saved || (entry.needsAck && prefix === entry.cursor)) {
+      ready.set(accountId, prefix);
+    }
+  }
+  return ready;
+}
+
+/** Persist one confirmed snapshot of account cursors and return the shortest retry delay needed, if any. */
+export async function acknowledgeCursorSnapshot(params: {
+  cursorSnapshot: ReadonlyMap<string, number>;
+  epochs: ReadonlyMap<string, number>;
+  pendingCursorByAccount: Map<string, PendingCursorEntry>;
+  pendingHistoryComplete: Map<string, number>;
+  isCancelled: () => boolean;
+  getSessionEpoch: (accountId: string) => number;
+  commitSavedCursor: (accountId: string, epoch: number, cursor: number) => void | number | Promise<number | void>;
+  onHistoryComplete: (accountId: string) => void;
+}): Promise<number> {
+  let retryDelay = 0;
+  const commits = await Promise.allSettled(
+    [...params.cursorSnapshot].map(async ([accountId, cursor]) => {
+      const epoch = params.epochs.get(accountId);
+      if (epoch === undefined || epoch !== params.getSessionEpoch(accountId)) return;
+      const confirmed = await params.commitSavedCursor(accountId, epoch, cursor);
+      if (params.isCancelled() || epoch !== params.getSessionEpoch(accountId)) return;
+      if (typeof confirmed === "number" && confirmed < cursor) {
+        retryDelay = Math.max(retryDelay, 2_000);
+        return;
+      }
+      const current = params.pendingCursorByAccount.get(accountId);
+      if (current && current.cursor === cursor) params.pendingCursorByAccount.delete(accountId);
+      const completeAt = params.pendingHistoryComplete.get(accountId);
+      if (completeAt !== undefined && completeAt <= cursor) {
+        params.pendingHistoryComplete.delete(accountId);
+        params.onHistoryComplete(accountId);
+      }
+    })
   );
+  if (commits.some((outcome) => outcome.status === "rejected")) {
+    retryDelay = Math.max(retryDelay, 2_000);
+  }
+  return retryDelay;
 }
 
 export function computeSavedPrefix(

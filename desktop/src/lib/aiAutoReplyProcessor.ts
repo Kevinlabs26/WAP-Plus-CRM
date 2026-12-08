@@ -222,7 +222,8 @@ export async function autoReplyInboundOnce(
     runtime("human", outputBlockReason);
     return;
   }
-  lastReplyAt.set(m.chatId, Date.now());
+  const sendQueuedAt = Date.now();
+  lastReplyAt.set(m.chatId, sendQueuedAt);
   const queued = await sendAutoReplyText({
     text: reply,
     imageAssetId,
@@ -233,7 +234,7 @@ export async function autoReplyInboundOnce(
     phoneId: freshChat.phoneId,
     inboundId: m.id,
     contextKey,
-    validUntil: activeGenerationStartedAt + SUGGESTION_MAX_AGE_MS,
+    validUntil: sendQueuedAt + SUGGESTION_MAX_AGE_MS,
     replyReceivedAt: autoReplyReceivedAt,
     museAccountId: result.museAccountId,
     museAccountName: result.museAccountName,
