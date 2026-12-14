@@ -4,7 +4,7 @@ import {mkdtempSync, readdirSync, rmSync, readFileSync, writeFileSync, renameSyn
 import {randomBytes} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createEventSpool} from '../baileys-bridge/eventSpool.mjs';
+import {createEventSpool, renameWithRetry} from '../baileys-bridge/eventSpool.mjs';
 import {createBaileysRequestHandler} from '../baileys-bridge/httpServer.mjs';
 
 test('200000 history messages survive encrypted batch writes, ring overflow, restart and checkpoints',async()=>{
@@ -32,6 +32,30 @@ test('200000 history messages survive encrypted batch writes, ring overflow, res
   spool.record({seq:2501,type:'messages.sync',payload:{items:[]}});
   assert.equal((await spool.read(2500))[0].seq,2501);
  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('a burst above 32 MiB drains without pausing and is replayable after restart', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'wap-events-burst-'));
+ const key = randomBytes(32);
+ try {
+  let pauses = 0;
+  let spool = await createEventSpool(dir, key, { onPause: () => pauses++ });
+  const body = 'x'.repeat(1024 * 1024);
+  for (let seq = 1; seq <= 34; seq++) {
+   spool.record({ seq, type: 'messages.sync', payload: { items: [{ id: seq, body }] } });
+  }
+  assert.ok(spool.health.pendingBytes > 32 * 1024 * 1024);
+  assert.equal(spool.health.warningCode, 'backlog');
+  assert.equal(spool.health.receivingPaused, false);
+  await spool.flush();
+  assert.equal(spool.health.pendingBytes, 0);
+  assert.equal(pauses, 0);
+  spool = await createEventSpool(dir, key);
+  assert.deepEqual((await spool.read(0)).map(event => event.seq),
+   Array.from({ length: 34 }, (_, index) => index + 1));
+ } finally {
+  rmSync(dir, { recursive: true, force: true });
+ }
 });
 
 test('HTTP event pages are replayable until an explicit saved checkpoint and reject invalid cursors',async()=>{
@@ -171,4 +195,39 @@ test('complete interrupted encrypted batches are recovered and partial fragments
   spool=await createEventSpool(dir,key);assert.equal(readdirSync(dir).filter(name=>name.endsWith('.recovery')).length,2);
   assert.equal((await spool.read(0)).length,1);
  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('GET /events exposes spoolSequence for cursor-ahead recovery and renameWithRetry survives EBUSY', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wap-events-seq-'));
+  try {
+    const spool = await createEventSpool(dir, randomBytes(32));
+    spool.record({ seq: 1, type: 'messages.sync', payload: { items: [{ id: 's-1' }] } });
+    const handler = createBaileysRequestHandler({
+      token: 'test', port: 0, accountId: 'a', sequence: 1, events: [], eventSpool: spool,
+      statusPayload: () => ({ protocolVersion: 1 }),
+    });
+    let status, body;
+    await handler(
+      { method: 'GET', url: '/events?after=500&ack=0', headers: { 'x-wap-token': 'test' } },
+      { setHeader() {}, writeHead(code) { status = code; }, end(data) { body = JSON.parse(data); } }
+    );
+    assert.equal(status, 200);
+    assert.equal(body.cursor, 500);
+    assert.equal(body.spoolSequence, 1);
+    assert.deepEqual(body.events, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  let attempts = 0;
+  await renameWithRetry(
+    'a.tmp',
+    'a.pack',
+    async () => {
+      attempts += 1;
+      if (attempts <= 2) throw Object.assign(new Error('locked'), { code: attempts === 1 ? 'EBUSY' : 'EPERM' });
+    },
+    async () => {}
+  );
+  assert.equal(attempts, 3);
 });

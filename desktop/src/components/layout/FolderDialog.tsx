@@ -1,8 +1,9 @@
 import type { MutableRefObject } from "react";
 import { useI18n } from "@/i18n";
+import type { AccountViewMode } from "@/types/account";
 
 export type FolderDialogState =
-  | { type: "create"; parentId?: string }
+  | { type: "create"; parentId?: string; view: AccountViewMode }
   | { type: "rename"; folderId: string; name: string }
   | { type: "import"; folderId: string; text: string }
   | { type: "clear"; folderId: string; name: string }
@@ -101,7 +102,6 @@ export function FolderDialog({
                   nameInputRef.current = element;
                 }}
                 defaultValue={nameDraft}
-                maxLength={40}
                 onChange={(event) => onNameDraftChange(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {

@@ -9,17 +9,17 @@ const mocks = {
   'react/jsx-runtime': 'export const jsx=(type,props)=>({type,props});export const jsxs=jsx;',
   '@/i18n': 'export const useI18n=()=>({t:globalThis.readingTranslate});',
   '@/lib/translateDraft': 'export const getTranslationContextKey=(...args)=>globalThis.readingKey(...args);export const TRANSLATE_LANGS=globalThis.readingLanguages;export const langShortLabel=code=>globalThis.readingLabel(code);export const translateDraftText=(...args)=>globalThis.readingService(...args);',
-  'lucide-react': 'export const ChevronDown="icon";',
+  'lucide-react': 'export const ChevronDown="icon";export const Loader2="icon";',
 };
-const built = await build({stdin:{contents:"export {AiSuggestionCard} from './src/components/crm/AiSuggestionCard.tsx';export {AiSuggestionReadingControl} from './src/components/crm/AiSuggestionReadingControl.tsx';",resolveDir:fileURLToPath(new URL('../',import.meta.url))},bundle:true,write:false,format:'esm',platform:'browser',jsx:'automatic',plugins:[{name:'reading-boundaries',setup(b){
+const built = await build({stdin:{contents:"export {AiSuggestionCard} from './src/components/crm/AiSuggestionCard.tsx';export {AiSuggestionReadingControl} from './src/components/crm/AiSuggestionReadingControl.tsx';export {LocalAiGenerationTimer} from './src/components/ui/LocalAiGenerationTimer.tsx';",resolveDir:fileURLToPath(new URL('../',import.meta.url))},bundle:true,write:false,format:'esm',platform:'browser',jsx:'automatic',plugins:[{name:'reading-boundaries',setup(b){
   b.onResolve({filter:/.*/},a=>mocks[a.path]?{path:a.path,namespace:'mock'}:undefined);
   b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path]}));
 }}]});
 globalThis.readingLanguages=TRANSLATE_LANGS;
 globalThis.readingKey=getTranslationContextKey;
 globalThis.readingLabel=langShortLabel;
-globalThis.readingTranslate=key=>key;
-const {AiSuggestionCard,AiSuggestionReadingControl}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text+'\n//# sourceURL=ai-suggestion-reading.js').toString('base64'));
+globalThis.readingTranslate=(key, params)=>params?.elapsed ?? key;
+const {AiSuggestionCard,AiSuggestionReadingControl,LocalAiGenerationTimer}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text+'\n//# sourceURL=ai-suggestion-reading.js').toString('base64'));
 const nodes=tree=>Array.isArray(tree)?tree.flatMap(nodes):tree?.props?[tree,...nodes(tree.props.children)]:[];
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 function fixture() {
@@ -43,6 +43,42 @@ function fixture() {
     unmount(){slots.forEach(slot=>slot?.cleanup?.());globalThis.window=oldWindow;},
   };ui.render();return ui;
 }
+
+test('local generation timer shows elapsed minutes and seconds and releases its interval', t => {
+  const clock = t.mock.method(Date, 'now', () => 10_000);
+  const oldWindow = globalThis.window;
+  t.after(() => { globalThis.window = oldWindow; });
+  let tick;
+  let currentTime;
+  let cleanup;
+  globalThis.window = {
+    setInterval(callback, delay) {
+      assert.equal(delay, 1_000);
+      tick = callback;
+      return 1;
+    },
+    clearInterval(id) {
+      assert.equal(id, 1);
+      tick = undefined;
+    },
+  };
+  globalThis.readingHooks = {
+    useState(initial) {
+      currentTime ??= initial();
+      return [currentTime, value => { currentTime = value; }];
+    },
+    useEffect(effect) { cleanup ??= effect(); },
+  };
+
+  const render = () => LocalAiGenerationTimer({ startedAt: 10_000 }).props;
+  assert.equal(render().role, 'timer');
+  assert.equal(render().children[1], '0:00');
+  clock.mock.mockImplementation(() => 75_900);
+  tick();
+  assert.equal(render().children[1], '1:05');
+  cleanup();
+  assert.equal(tick, undefined);
+});
 
 test('one shared control toggles original/translation in one click and remembers the chosen supported language',()=>{
   const changed=[],props={language:'',targetLanguage:'zh',onChange:language=>{changed.push(language);props.language=language;if(language)props.targetLanguage=language;}};

@@ -6,8 +6,10 @@ import type { ScheduledMessage, ScheduledMessageStatus } from "@/types/crm";
 import { useI18n, type TranslationKey } from "@/i18n";
 import { ChatScheduledMessageDialog } from "@/components/chat/ChatScheduledMessageDialog";
 import { ScheduledPlansPanel } from "./ScheduledPlansPanel";
+import { ScheduledPlanTemplatesPanel } from "./ScheduledPlanTemplatesPanel";
 import { ScheduledPlanDialog } from "@/components/chat/ScheduledPlanDialog";
 import { scheduledPlanMatchesFilter, type ScheduledPlanFilter } from "@/lib/scheduledPlans";
+import type { ScheduledPlanTemplate } from "@/lib/scheduledPlanTemplates";
 
 const FILTERS = ["active", "failed", "history", "all"] as const;
 
@@ -51,36 +53,58 @@ export function SettingsScheduledMessagesPanel() {
   const { t } = useI18n();
   const tasks = useAppStore(state => state.settings.scheduledMessages || []);
   const plans = useAppStore(state => state.settings.scheduledPlans || []);
+  const templates = useAppStore(state => state.settings.scheduledPlanTemplates || []);
   const [filter, setFilter] = useState<ScheduledPlanFilter>("active");
+  const [view, setView] = useState<"queue" | "templates">("queue");
   const [creating, setCreating] = useState(false);
+  const [selectedTemplate, setSelectedTemplate] = useState<ScheduledPlanTemplate | null>(null);
   const counts = useMemo(() => Object.fromEntries(FILTERS.map(value => [value,
     plans.filter(plan => scheduledPlanMatchesFilter(plan, value)).length + tasks.filter(task => matchesFilter(task, value)).length,
   ])), [plans, tasks]);
 
   return <div className="mx-auto max-w-5xl space-y-4">
-    {creating && <ScheduledPlanDialog onClose={() => setCreating(false)} />}
+    {creating && (
+      <ScheduledPlanDialog
+        initialTemplate={selectedTemplate || undefined}
+        onClose={() => { setCreating(false); setSelectedTemplate(null); }}
+      />
+    )}
     <header className="flex flex-wrap items-center justify-between gap-3">
       <h3 className="text-lg font-semibold text-zinc-100">{t("settingsScheduled.title")}</h3>
-      <Button variant="primary" className="shrink-0 whitespace-nowrap" onClick={() => { setFilter("active"); setCreating(true); }}>{t("planQueue.create")}</Button>
+      <Button variant="primary" className="shrink-0 whitespace-nowrap" onClick={() => { setSelectedTemplate(null); setView("queue"); setFilter("active"); setCreating(true); }}>{t("planQueue.create")}</Button>
     </header>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap gap-1">
-        {FILTERS.map(value => <Button key={value} size="sm" variant={filter === value ? "primary" : "ghost"}
-          aria-label={t(`settingsScheduled.filter.${value}`)} aria-pressed={filter === value} onClick={() => setFilter(value)}>
+        {FILTERS.map(value => <Button key={value} size="sm" variant={view === "queue" && filter === value ? "primary" : "ghost"}
+          aria-label={t(`settingsScheduled.filter.${value}`)} aria-pressed={view === "queue" && filter === value} onClick={() => { setView("queue"); setFilter(value); }}>
           {t(`settingsScheduled.filter.${value}`)} <span className="ml-1 tabular-nums">{counts[value]}</span>
         </Button>)}
+        <Button size="sm" variant={view === "templates" ? "primary" : "ghost"} aria-label={t("planTemplates.tab")} aria-pressed={view === "templates"} onClick={() => setView("templates")}>
+          {t("planTemplates.tab")} <span className="ml-1 tabular-nums">{templates.length}</span>
+        </Button>
       </div>
       <details className="text-xs text-zinc-500">
         <summary className="cursor-pointer">{t("planQueue.notes")}</summary>
         <p className="mt-2 max-w-xl leading-relaxed">{t("planQueue.rules")}</p>
       </details>
     </div>
-    <ScheduledPlansPanel filter={filter} onFilterChange={setFilter} />
-    <LegacyScheduledMessagesPanel filter={filter} onFilterChange={setFilter} />
-    {counts[filter] === 0 && <div className="rounded-lg border border-dashed border-zinc-700 px-5 py-10 text-center text-sm text-zinc-500">
-      <p>{t(filter === "active" ? "settingsScheduled.emptyActive" : "settingsScheduled.empty")}</p>
-      <p className="mt-2 text-xs">{t("planQueue.entryHint")}</p>
-    </div>}
+    {view === "templates" ? (
+      <ScheduledPlanTemplatesPanel
+        onUseTemplate={(template) => {
+          setSelectedTemplate(template);
+          setCreating(true);
+        }}
+      />
+    ) : (
+      <>
+        <ScheduledPlansPanel filter={filter} onFilterChange={setFilter} />
+        <LegacyScheduledMessagesPanel filter={filter} onFilterChange={setFilter} />
+        {counts[filter] === 0 && <div className="rounded-lg border border-dashed border-zinc-700 px-5 py-10 text-center text-sm text-zinc-500">
+          <p>{t(filter === "active" ? "settingsScheduled.emptyActive" : "settingsScheduled.empty")}</p>
+          <p className="mt-2 text-xs">{t("planQueue.entryHint")}</p>
+        </div>}
+      </>
+    )}
   </div>;
 }
 
@@ -88,6 +112,8 @@ function LegacyScheduledMessagesPanel({ filter, onFilterChange: setFilter }: { f
   const { locale, t } = useI18n();
   const tasks = useAppStore((state) => state.settings.scheduledMessages || []);
   const chats = useAppStore((state) => state.chats);
+  const messages = useAppStore((state) => state.messages);
+  const uncertainIds = useMemo(() => new Set((messages || []).filter(message => message.deliveryUncertain).map(message => message.id)), [messages]);
   const setOpen = useAppStore((state) => state.setSettingsOpen);
   const setActiveNav = useAppStore((state) => state.setActiveNav);
   const setSelectedChat = useAppStore((state) => state.setSelectedChat);
@@ -150,7 +176,9 @@ function LegacyScheduledMessagesPanel({ filter, onFilterChange: setFilter }: { f
             setRescheduling(null); setFilter("active"); pushToast(t("scheduled.replanned"), "success");
           } else pushToast(t("scheduled.replanFailed"), "error");
         }} />}
-      {visibleTasks.map((task) => (
+      {visibleTasks.map((task) => {
+        const uncertain = task.status === "failed" && !!task.messageId && uncertainIds.has(task.messageId);
+        return (
         <article
           key={task.id}
           className="rounded-lg border border-zinc-800 bg-zinc-900/55 p-3"
@@ -162,15 +190,15 @@ function LegacyScheduledMessagesPanel({ filter, onFilterChange: setFilter }: { f
                 <button type="button" className="truncate text-left text-[12px] font-medium text-zinc-200 hover:text-brand" aria-label={t("settingsScheduled.openChat")} title={t("settingsScheduled.openChat")} onClick={() => openChat(task)}>
                   {task.contactName || task.recipient}
                 </button>
-                <span className={`rounded border px-1.5 py-0.5 text-[10px] ${statusClass(task.status)}`}>
-                  {t(STATUS_LABEL[task.status])}
+                <span className={`rounded border px-1.5 py-0.5 text-[10px] ${statusClass(uncertain ? "expired" : task.status)}`}>
+                  {t(uncertain ? "broadcast.run.item.uncertain" : STATUS_LABEL[task.status])}
                 </span>
               </div>
               <div className="mt-1 text-2xs text-zinc-500">
                 {task.status === "pending" ? t("settingsScheduled.scheduled") : t("settingsScheduled.originallyScheduled")}: {formatDueAt(task.dueAt, locale, t("settingsScheduled.invalidTime"))}
               </div>
               <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-[12px] leading-5 text-zinc-300">
-                {task.text}
+                {task.text || (task.imageDataUrl ? t("media.image") : "")}
               </p>
               {task.error && (
                 <p className="mt-1 line-clamp-2 text-2xs text-rose-300" title={task.error}>{task.error}</p>
@@ -186,7 +214,7 @@ function LegacyScheduledMessagesPanel({ filter, onFilterChange: setFilter }: { f
             </div>
           </div>
         </article>
-      ))}
+      );})}
     </div>
   );
 }

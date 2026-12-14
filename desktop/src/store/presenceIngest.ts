@@ -133,12 +133,11 @@ export function applyPresenceUpdate(
         delete peerPresenceByKey[k];
       }
     } else if (v.presence === "available" && age > 90_000) {
-      // 在线过期：保留 lastSeen 痕迹为 unavailable，避免 residual 绿点
+      // 在线状态过期不代表收到了最后在线时间。
       peerPresenceByKey[k] = {
         ...v,
         presence: "unavailable",
         at: now,
-        lastSeen: v.lastSeen || v.onlineAt || v.at,
         onlineAt: undefined,
       };
     } else if (v.presence === "unavailable" && age > 48 * 3600_000) {
@@ -227,7 +226,6 @@ export function applyPresenceUpdate(
         }
         peerPresenceByKey[k] = {
           ...entry,
-          lastSeen: entry.lastSeen ?? prev?.lastSeen,
           jid: entry.jid || prev?.jid,
         };
       }
@@ -260,7 +258,7 @@ export function applyPresenceUpdate(
         presence: "unavailable",
         at: now,
         jid: jid || undefined,
-        lastSeen: lastSeen ?? now,
+        lastSeen,
         onlineAt: undefined,
       });
     }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   MessageSquare,
@@ -13,7 +13,9 @@ import {
   Megaphone,
 } from "lucide-react";
 import { useAppStore } from "@/store/appStore";
+import { getDataRestoreGeneration, isDataRestoreActive } from "@/store/restoreGuard";
 import { cn } from "@/lib/utils";
+import { findPaletteMessages } from "@/lib/paletteMessageSearch";
 import { useI18n } from "@/i18n";
 import type { Message } from "@/types/crm";
 
@@ -42,29 +44,18 @@ function snippetOf(m: Message, query: string, mediaFallback: string): string {
   }`;
 }
 
-function scoreMessage(m: Message, query: string): number {
-  const body = (m.body || "").toLowerCase();
-  const cap = (m.mediaCaption || "").toLowerCase();
-  const file = (m.mediaFileName || "").toLowerCase();
-  let s = 0;
-  if (file.includes(query)) s += 4;
-  if (body.startsWith(query)) s += 3;
-  else if (body.includes(query)) s += 2;
-  if (cap.includes(query)) s += 1;
-  // 越新略优先
-  const t = Date.parse(m.sentAt || "");
-  if (Number.isFinite(t)) s += Math.min(1.5, t / 1e15);
-  return s;
-}
-
 export function CommandPalette() {
   const { t } = useI18n();
   const open = useAppStore((s) => s.commandOpen);
   const setCommandOpen = useAppStore((s) => s.setCommandOpen);
   const [q, setQ] = useState("");
+  const deferredQuery = useDeferredValue(q);
+  const resultsPending = q !== deferredQuery;
   const [active, setActive] = useState(0);
-  const [diskMessages, setDiskMessages] = useState<Message[]>([]);
+  const [diskSearch, setDiskSearch] = useState<{ query: string; generation: number; messages: Message[] } | null>(null);
   const [diskLoading, setDiskLoading] = useState(false);
+  const pendingDiskSearch = useRef(Promise.resolve());
+  const restoreGeneration = getDataRestoreGeneration();
   const listRef = useRef<HTMLUListElement | null>(null);
   const contacts = useAppStore((s) => s.contacts);
   const chats = useAppStore((s) => s.chats);
@@ -94,7 +85,7 @@ export function CommandPalette() {
     if (open) {
       setQ("");
       setActive(0);
-      setDiskMessages([]);
+      setDiskSearch(null);
       setDiskLoading(false);
     }
   }, [open]);
@@ -104,59 +95,57 @@ export function CommandPalette() {
     if (!open) return;
     const query = q.trim();
     if (query.length < 2) {
-      setDiskMessages([]);
+      setDiskSearch(null);
       setDiskLoading(false);
       return;
     }
     let cancelled = false;
     setDiskLoading(true);
     const t = window.setTimeout(() => {
-      void searchMessagesGlobal(query, 48)
-        .then((hits) => {
-          if (!cancelled) setDiskMessages(hits);
-        })
-        .catch(() => {
-          if (!cancelled) setDiskMessages([]);
-        })
-        .finally(() => {
+      const isCurrent = () => !cancelled && !isDataRestoreActive() && getDataRestoreGeneration() === restoreGeneration;
+      pendingDiskSearch.current = pendingDiskSearch.current.then(async () => {
+        if (cancelled) return;
+        try {
+          if (!isCurrent()) return;
+          const messages = await searchMessagesGlobal(query, 48);
+          if (isCurrent()) setDiskSearch({ query, generation: restoreGeneration, messages });
+        } catch {
+          if (isCurrent()) setDiskSearch(null);
+        } finally {
           if (!cancelled) setDiskLoading(false);
-        });
+        }
+      });
     }, 220);
     return () => {
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [q, open, searchMessagesGlobal]);
+  }, [q, open, searchMessagesGlobal, restoreGeneration]);
 
   const jumpToMessage = async (m: Message) => {
     await ensureMessageInMemory(m.id);
     const state = useAppStore.getState();
+    const message = state.messages.find((item) => item.id === m.id) ?? m;
+    const accountId = message.accountId || message.deviceId || undefined;
     const chat =
-      (m.chatId && state.chats.find((c) => c.id === m.chatId)) ||
-      state.chats.find((c) => c.contactId && c.contactId === m.contactId);
-    const contact =
-      (m.contactId && state.contacts.find((c) => c.id === m.contactId)) ||
-      (chat?.contactId
-        ? state.contacts.find((c) => c.id === chat.contactId)
-        : undefined);
+      state.chats.find((c) => c.id === message.chatId) ||
+      state.chats.find((c) => c.contactId === message.contactId &&
+        (!accountId || (c.accountId || c.phoneId) === accountId));
+    const contact = state.contacts.find((c) => c.id === (chat?.contactId || message.contactId));
     if (contact?.id) {
-      openContactWorkspace(contact.id, { focusMessageId: m.id });
-    } else if (chat) {
-      setSelectedChat(chat.id);
-      setSelectedContact(chat.contactId);
+      openContactWorkspace(contact.id, { focusMessageId: message.id, chatId: chat?.id || message.chatId, accountId });
+    } else if (chat || message.chatId) {
+      setSelectedChat(chat?.id ?? message.chatId, accountId);
+      if (chat) setSelectedContact(chat.contactId);
       setActiveNav("chats");
-      setFocusMessageId(m.id);
-    } else if (m.chatId) {
-      setSelectedChat(m.chatId);
-      setActiveNav("chats");
-      setFocusMessageId(m.id);
+      setFocusMessageId(message.id);
     }
   };
 
   const items = useMemo(() => {
     // 关闭时直接短路：避免每次 ingest 后台重建全量候选数组
     if (!open) return [];
-    const query = q.trim().toLowerCase();
+    const query = deferredQuery.trim().toLowerCase();
 
     const nav: PaletteItem[] = [
       {
@@ -247,7 +236,7 @@ export function CommandPalette() {
       hint: `${c.phone} · ${c.company ?? "—"} · ${c.stage}`,
       icon: User,
       kind: "contact",
-      run: () => openContactWorkspace(c.id),
+      run: () => openContactWorkspace(c.id, { preferConversation: true }),
     }));
 
     const chatItems: PaletteItem[] = chats.map((c) => ({
@@ -257,6 +246,10 @@ export function CommandPalette() {
       icon: MessageSquare,
       kind: "chat",
       run: () => {
+        if (contacts.some((contact) => contact.id === c.contactId)) {
+          openContactWorkspace(c.contactId, { chatId: c.id, preferConversation: true });
+          return;
+        }
         setSelectedChat(c.id);
         setSelectedContact(c.contactId);
         setActiveNav("chats");
@@ -289,24 +282,9 @@ export function CommandPalette() {
     // 消息：合并内存即时结果 + 防抖磁盘结果
     const msgItems: PaletteItem[] = [];
     if (query.length >= 2) {
-      const byId = new Map<string, Message>();
-      // 内存先扫（即时反馈，不截断过早）
-      for (const m of messages) {
-        const hay =
-          `${m.body || ""} ${m.mediaCaption || ""} ${m.mediaFileName || ""}`.toLowerCase();
-        if (!hay.includes(query)) continue;
-        byId.set(m.id, m);
-      }
-      for (const m of diskMessages) {
-        if (!m?.id) continue;
-        if (!byId.has(m.id)) byId.set(m.id, m);
-      }
-      const scored = [...byId.values()]
-        .map((m) => ({ m, score: scoreMessage(m, query) }))
-        .sort((a, b) => b.score - a.score || (b.m.sentAt || "").localeCompare(a.m.sentAt || ""))
-        .slice(0, 24);
-
-      for (const { m } of scored) {
+      const diskMatches = diskSearch?.query === deferredQuery.trim() && diskSearch.generation === restoreGeneration
+        ? diskSearch.messages : [];
+      for (const m of findPaletteMessages(messages, diskMatches, query)) {
         const chat = m.chatId ? chatById.get(m.chatId) : undefined;
         const contact =
           (m.contactId && contactById.get(m.contactId)) ||
@@ -349,11 +327,12 @@ export function CommandPalette() {
     return [...msgs, ...rest].slice(0, 36);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- jumpToMessage 闭包用最新 store
   }, [
-    q,
+    deferredQuery,
     contacts,
     chats,
     messages,
-    diskMessages,
+    diskSearch,
+    restoreGeneration,
     followUps,
     phones,
     setActiveNav,
@@ -412,26 +391,27 @@ export function CommandPalette() {
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
                 setActive((i) => Math.max(0, i - 1));
-              } else if (e.key === "Enter" && items[active]) {
+              } else if (e.key === "Enter" && !resultsPending && items[active]) {
                 e.preventDefault();
                 void runItem(items[active]!);
               }
             }}
           />
-          {diskLoading && (
+          {(diskLoading || resultsPending) && (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-500" />
           )}
           <kbd className="rounded border border-zinc-700 px-1.5 py-0.5 text-2xs text-zinc-500">
             Esc
           </kbd>
         </div>
-        <ul ref={listRef} className="max-h-80 overflow-y-auto p-1">
+        <ul ref={listRef} aria-busy={resultsPending} className="max-h-80 overflow-y-auto p-1">
           {items.map((item, idx) => {
             const Icon = item.icon;
             return (
               <li key={item.id}>
                 <button
                   type="button"
+                  disabled={resultsPending}
                   data-palette-idx={idx}
                   className={cn(
                     "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-zinc-800",
@@ -465,7 +445,7 @@ export function CommandPalette() {
             <li className="px-3 py-6 text-center text-xs text-zinc-600">
               {q.trim().length === 1
                 ? t("palette.minSearch")
-                : diskLoading
+                : diskLoading || resultsPending
                   ? t("palette.searching")
                   : t("palette.noResults")}
             </li>

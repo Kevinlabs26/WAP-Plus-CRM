@@ -157,6 +157,17 @@ assert.equal(collect([originalLead], {}, {captureSince: inbound.sentAt}).size, 0
 
 // A foreign-account message in the same buffer is not evidence for this chat.
 assert.equal(leadCandidateForChat(chat, undefined, [{...inbound, accountId: 'wa-b'}], settings, 'wa-a'), null);
+let historyReads = 0;
+const tracked = { ...inbound, get body() { throw new Error("lead scan must not read conversation text"); },
+  get sentAt() { historyReads++; return inbound.sentAt; } };
+const unchangedHistory = { [chat.id]: [tracked], [other.id]: [latest] };
+assert.equal(collect([chat, other], unchangedHistory).get(chat.id).firstInboundAt, inbound.sentAt);
+const initialReads = historyReads;
+assert.ok(initialReads > 0);
+const newest = { ...latest, sentAt: "2026-12-02T12:00:00.000Z" };
+assert.equal(collect([chat, other], { ...unchangedHistory, [other.id]: [latest, newest] }).get(chat.id).firstInboundAt, inbound.sentAt);
+assert.equal(historyReads, initialReads, "a new message elsewhere must not rescan an unchanged thread");
+assert.equal(collect([chat], { [chat.id]: [{ ...inbound, accountId: 'wa-b' }] }).size, 0);
 const oldMessage = {...inbound, id: 'old', sentAt: oldAt, direction: 'out', systemKind: 'scheduled_plan', deliveryStatus: 'sent'};
 const reconciled = backfillChatPreviewFromMessages([chat], [inbound, oldMessage])[0];
 assert.deepEqual(reconciled.firstConversationMessage, first);

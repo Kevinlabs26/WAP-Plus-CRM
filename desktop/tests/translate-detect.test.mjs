@@ -42,6 +42,8 @@ test("detect: latin languages by common words", () => {
   assert.equal(detectMessageLanguage("Hola buenos días, ¿cuánto cuesta?"), "es");
   assert.equal(detectMessageLanguage("Guten Tag, wie viel kostet das bitte?"), "de");
   assert.equal(detectMessageLanguage("Olá bom dia, quanto custa?"), "pt");
+  assert.equal(detectMessageLanguage("Ciao, quanto costa la spedizione per favore?"), "it");
+  assert.equal(detectMessageLanguage("Buongiorno, grazie mille!"), "it");
   assert.equal(detectMessageLanguage("Hello, how much does it cost?"), "en");
 });
 
@@ -60,6 +62,7 @@ test("detect: very short phrases franc alone misses", () => {
   assert.equal(detectMessageLanguage("ja bitte"), "de");
   assert.equal(detectMessageLanguage("sim obrigado"), "pt");
   assert.equal(detectMessageLanguage("sí gracias"), "es");
+  assert.equal(detectMessageLanguage("sì grazie"), "it");
   assert.equal(detectMessageLanguage("danke schön"), "de");
 });
 
@@ -109,6 +112,14 @@ test("translation validation follows every selected target language", () => {
     false
   );
   assert.equal(
+    translationMatchesTarget(source, "Ciao fratello mio, vorrei spiegare chiaramente la situazione.", "it"),
+    true
+  );
+  assert.equal(
+    translationMatchesTarget(source, "Hello my brother, I would like to explain the situation clearly.", "it"),
+    false
+  );
+  assert.equal(
     translationMatchesTarget(source, "안녕하세요 형제님, 상황을 자세히 설명하고 싶습니다.", "ko"),
     true
   );
@@ -122,6 +133,11 @@ test("resolveTargetLang: explicit preference wins", () => {
 test("resolveTargetLang: country heuristic wins over message", () => {
   const contact = { country: "Spain", preferredLang: "" };
   assert.equal(resolveTargetLang(contact, settings, "Bonjour le prix"), "es");
+  assert.equal(resolveTargetLang({ country: "Italy", preferredLang: "" }, settings, ""), "it");
+  assert.equal(resolveTargetLang({ country: "Italia", preferredLang: "" }, settings, ""), "it");
+  assert.equal(resolveTargetLang({ country: "意大利", preferredLang: "" }, settings, ""), "it");
+  // Ensure country substring "it" inside unrelated country names like Kuwait does not match Italy.
+  assert.equal(resolveTargetLang({ country: "Kuwait", preferredLang: "" }, settings, ""), "en");
 });
 
 test("resolveTargetLang: auto-detects from last inbound message", () => {
@@ -134,6 +150,10 @@ test("resolveTargetLang: auto-detects from last inbound message", () => {
     resolveTargetLang(contact, settings, "Hola, ¿cuál es el precio?"),
     "es"
   );
+  assert.equal(
+    resolveTargetLang(contact, settings, "Ciao, quanto costa la spedizione per favore?"),
+    "it"
+  );
 });
 
 test("resolveTargetLang: falls back to global default", () => {
@@ -144,4 +164,31 @@ test("resolveTargetLang: falls back to global default", () => {
 test("resolveMyLang: message target setting is used when no explicit myLang exists", () => {
   assert.equal(resolveMyLang({ translateTargetLang: "zh", myLang: "" }), "zh");
   assert.equal(resolveMyLang({ translateTargetLang: "zh", myLang: "fr" }), "fr");
+});
+
+test("translateDraftText supports Italian target language with validation", async () => {
+  const originalFetch = globalThis.fetch;
+  const input = "你好，这个产品支持意大利发快递吗？";
+  const requestedUrls = [];
+  try {
+    globalThis.fetch = async (url) => {
+      requestedUrls.push(String(url));
+      return new Response(
+        JSON.stringify([
+          [["Ciao, questo prodotto supporta la spedizione espressa in Italia?", input]],
+        ]),
+        { status: 200 }
+      );
+    };
+    const res = await translateDraftText(input, "it", {
+      aiProvider: "mock",
+      translateService: "google",
+    });
+    assert.equal(res.fallback, false);
+    assert.equal(res.targetLang, "it");
+    assert.match(res.text, /Italia/);
+    assert.equal(new URL(requestedUrls[0]).searchParams.get("tl"), "it");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

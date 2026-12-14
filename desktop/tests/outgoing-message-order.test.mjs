@@ -12,6 +12,7 @@ const built = await build({
   stdin: { contents: `export {createMessageActionsSlice} from './src/store/messageActionsSlice.ts';
     export {applyMessagesSync} from './src/store/messagesIngest.ts';
     export {updateMessageIndex} from './src/store/messageIndex.ts';
+    export {buildPersonThreadRows, filterMessagesForAccount} from './src/lib/personThreads.ts';
     export {cleanHydratedMessages} from './src/store/hydrateMessageCleanup.ts';export {lastContactedAccounts,recipientKey} from './src/lib/scheduledPlans.ts';`,
     resolveDir: fileURLToPath(new URL('../', import.meta.url)) },
   bundle: true, write: false, format: 'esm', platform: 'node',
@@ -21,7 +22,7 @@ const built = await build({
     b.onLoad({ filter: /.*/, namespace: 'mock' }, a => ({ contents: mocks[a.path] }));
   } }],
 });
-const {createMessageActionsSlice, applyMessagesSync, updateMessageIndex, cleanHydratedMessages,lastContactedAccounts,recipientKey} = await import(
+const {createMessageActionsSlice, applyMessagesSync, updateMessageIndex, cleanHydratedMessages,lastContactedAccounts,recipientKey,buildPersonThreadRows,filterMessagesForAccount} = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64')
 );
 const now = Date.parse('2026-11-06T12:00:00.125Z');
@@ -31,10 +32,10 @@ function fixture(inboundAt) {
   let state = { contacts: [], chats: [], messages: [], messagesByChatId: {}, settings: {waAccounts: []},
     logActivity() {}, recomputeStats() {} };
   const refreshIndex = () => { state.messagesByChatId = updateMessageIndex(state.messages, state.messagesByChatId); };
-  const sync = items => {
+  const sync = (items, deviceId = 'a') => {
     const bag = { contacts: state.contacts, chats: state.chats, messages: [...state.messages],
       nextSelectedChatId: state.selectedChatId, nextSelectedContactId: state.selectedContactId };
-    applyMessagesSync({bag, items: items.map(m => ({...peer, ...m})), deviceId: 'a', selfName: '', payload: {live: false, source: 'snapshot'}});
+    applyMessagesSync({bag, items: items.map(m => ({...peer, ...m})), deviceId, selfName: '', payload: {live: false, source: 'snapshot'}});
     Object.assign(state, {contacts: bag.contacts, chats: bag.chats, messages: bag.messages}); refreshIndex();
   };
   Object.assign(state, createMessageActionsSlice({get: () => state, set: patch => {
@@ -115,4 +116,41 @@ test('first conversation survives reply echoes, old history imports and memory e
  h.state.messages=[];h.refreshIndex();
  h.sync([{id:'returning-in',body:'Hello again',direction:'in',sentAt:new Date(now+1000).toISOString()}]);
  assert.deepEqual(h.state.chats[0].firstConversationMessage,{at:older,direction:'out'});
+});
+
+test('sending a folder voice message from account two does not mark the original account as contacted', t => {
+  t.mock.method(Date, 'now', () => now);
+  for (const existingHistory of [false, true]) {
+    for (const confirmation of ['local result', 'WhatsApp echo']) {
+      const h = fixture(now - 1000);
+      const [originalChat] = h.state.chats;
+      if (!existingHistory) {
+        h.state.chats[0] = { ...originalChat, lastMessage: '', unread: 0, hasMessageHistory: false, firstConversationMessage: undefined };
+        h.state.messages = [];
+        h.refreshIndex();
+      }
+      const activeAccounts = (messages = h.state.messages) => buildPersonThreadRows({
+        contacts: h.state.contacts, chats: h.state.chats, seed: h.state.contacts[0], messages,
+      }).filter(row => row.hasActivity).map(row => row.accountId);
+      const id = h.enqueue({ accountId: 'b', systemKind: 'scheduled_plan', mediaType: 'audio', body: '[语音]' });
+      assert.deepEqual(activeAccounts(), existingHistory ? ['a'] : []);
+      h.state.updateMessageDelivery(id, { deliveryStatus: 'failed' });
+      assert.deepEqual(activeAccounts(), existingHistory ? ['a'] : []);
+      if (confirmation === 'WhatsApp echo') {
+        h.state.patchMessage(id, { waMessageId: 'folder-voice' });
+        h.sync([{ id: 'folder-voice', body: '[语音]', direction: 'out', mediaType: 'audio', sentAt: new Date(now).toISOString() }], 'b');
+      } else {
+        h.state.updateMessageDelivery(id, { deliveryStatus: 'sent', deliveryUncertain: true });
+        assert.deepEqual(activeAccounts(), existingHistory ? ['a'] : []);
+        h.state.updateMessageDelivery(id, { deliveryStatus: 'sent', deliveryUncertain: false });
+      }
+      const chat = h.state.chats.find(item => item.id === originalChat.id);
+      assert.equal(chat.hasMessageHistory, existingHistory);
+      assert.deepEqual(chat.firstConversationMessage, existingHistory ? originalChat.firstConversationMessage : undefined);
+      assert.equal(chat.lastSuccessfulOutgoing?.accountId, 'b', confirmation);
+      assert.deepEqual(activeAccounts().sort(), existingHistory ? ['a', 'b'] : ['b']);
+      assert.deepEqual(activeAccounts([]).sort(), existingHistory ? ['a', 'b'] : ['b']);
+      assert.deepEqual(filterMessagesForAccount(h.thread(), 'b').map(message => message.id), [id]);
+    }
+  }
 });

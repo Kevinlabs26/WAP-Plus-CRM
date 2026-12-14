@@ -1,19 +1,5 @@
 import type { ChatPreview, Contact } from "@/types/crm";
-import type { SettingsChatFolder } from "./settingsDefaults";
-
-type ImportDeps = {
-  getFolder: (folderId: string) => SettingsChatFolder | undefined;
-  getContacts: () => Contact[];
-  getChats: () => ChatPreview[];
-  defaultAccountId: () => string | null;
-  selectedPhoneId: () => string | null;
-  addContact: (contact: Omit<Contact, "id">) => void;
-  prependChat: (chat: ChatPreview) => void;
-  moveChatToFolder: (chatId: string, folderId: string, options?: { removeClones?: boolean }) => void;
-  recomputeStats: () => void;
-  persist: (immediate?: boolean) => void;
-  pushToast: (message: string, tone?: "info" | "success" | "error") => void;
-};
+import { createLocalContact, localContactChat } from "./contactCreationActions.ts";
 
 /** 一行一个号码；允许号码内部出现空格、横线、括号。 */
 export function parseFolderPhoneEntries(rawText: string): string[] {
@@ -23,121 +9,78 @@ export function parseFolderPhoneEntries(rawText: string): string[] {
     .filter(Boolean);
 }
 
-export function importPhonesToFolder(
-  folderId: string,
-  rawText: string,
-  deps: ImportDeps
-) {
-  const folder = deps.getFolder(folderId);
-  if (!folder) {
-    deps.pushToast("分组不存在", "error");
-    return { matched: 0, created: 0, skipped: 0 };
+export function planFolderPhoneImport(rawText: string, options: {
+  contacts: Contact[];
+  chats: ChatPreview[];
+  folderAccountId?: string;
+  defaultAccountId: string;
+  selectedPhoneId: string | null;
+  stage: string;
+}) {
+  const { folderAccountId, selectedPhoneId } = options;
+  const contactsByNumber = new Map<string, Contact[]>();
+  for (const contact of options.contacts) {
+    if (folderAccountId && (contact.accountId || contact.boundPhoneId) !== folderAccountId) continue;
+    const digits = (contact.phone || "").replace(/\D/g, "");
+    if (!digits) continue;
+    const matches = contactsByNumber.get(digits);
+    if (matches) matches.push(contact);
+    else contactsByNumber.set(digits, [contact]);
+  }
+  const chatsByContact = new Map<string, ChatPreview[]>();
+  for (const chat of options.chats) {
+    const matches = chatsByContact.get(chat.contactId);
+    if (matches) matches.push(chat);
+    else chatsByContact.set(chat.contactId, [chat]);
   }
 
-  const tokens = parseFolderPhoneEntries(rawText);
-  let matched = 0;
-  let created = 0;
-  let skipped = 0;
-  const digitsOnly = (value: string) => value.replace(/\D/g, "");
   const seen = new Set<string>();
-  const folderAccountId =
-    folder.scope?.type === "account" ? folder.scope.accountId : null;
-
-  for (const token of tokens) {
-    const digits = digitsOnly(token);
-    if (
-      digits.length < 7 ||
-      digits.length > 15 ||
-      seen.has(digits)
-    ) {
-      skipped += 1;
+  const newContacts: Contact[] = [];
+  const newChats: ChatPreview[] = [];
+  const chatIds = new Set<string>();
+  const now = new Date().toISOString();
+  let matched = 0;
+  let skipped = 0;
+  for (const digits of parseFolderPhoneEntries(rawText)) {
+    if (digits.length < 7 || digits.length > 15 || seen.has(digits)) {
+      skipped++;
       continue;
     }
     seen.add(digits);
-
-    const phonePlus = `+${digits}`;
-    let contacts = deps.getContacts().filter((item) => {
-      const phoneDigits = digitsOnly(item.phone || "");
-      // 尾号相同不代表同一人，不能复用带不同国家区号或额外前缀的号码。
-      const phoneMatches = phoneDigits === digits;
-      const owner = item.accountId || item.boundPhoneId || "";
-      return phoneMatches && (!folderAccountId || owner === folderAccountId);
-    });
-
-    if (!contacts.length) {
-      const accountId =
-        folderAccountId ||
-        deps.defaultAccountId() ||
-        deps.selectedPhoneId() ||
-        "baileys";
-      deps.addContact({
-        name: phonePlus,
-        phone: phonePlus,
-        stage: "new",
-        tags: [],
-        notes: "",
-        boundPhoneId: accountId,
-        accountId,
-        source: "分组导入",
-      });
-      contacts = deps
-        .getContacts()
-        .filter(
-          (item) =>
-            digitsOnly(item.phone || "") === digits &&
-            (item.accountId || item.boundPhoneId || "") === accountId
-        );
-      created += 1;
-    } else {
-      matched += 1;
-    }
-
-    if (!contacts.length) {
-      skipped += 1;
+    const phone = `+${digits}`;
+    const contacts = contactsByNumber.get(digits);
+    if (!contacts) {
+      const accountId = folderAccountId || options.defaultAccountId || selectedPhoneId || "baileys";
+      const contact = createLocalContact({
+        name: phone, phone, stage: options.stage, tags: [], notes: "",
+        boundPhoneId: accountId, accountId, source: "分组导入",
+      }, options.stage);
+      const chat = localContactChat(contact, now);
+      newContacts.push(contact);
+      newChats.push(chat);
+      chatIds.add(chat.id);
       continue;
     }
 
-    // 一个联系人可能同时有导入占位行和真实聊天，甚至有多个账号的会话。
-    // 必须移动全部匹配行，否则旧文件夹仍会抢占同号码合并后的显示归属。
-    const movedChatIds = new Set<string>();
+    matched++;
+    // Move every matching thread, including placeholders and cross-account duplicates.
     for (const contact of contacts) {
-      let chats = deps.getChats().filter((item) =>
-        item.contactId === contact.id &&
-        (!folderAccountId ||
-          (item.accountId || item.phoneId || contact.accountId || contact.boundPhoneId || "") === folderAccountId)
-      );
-      if (!chats.length) {
-        const chat: ChatPreview = {
-          id: `bridge-chat-${contact.id}`,
-          contactId: contact.id,
-          contactName: contact.name || phonePlus,
-          lastMessage: "",
-          unread: 0,
-          updatedAt: new Date().toISOString(),
-          phoneId: contact.boundPhoneId || deps.selectedPhoneId() || "baileys",
-          accountId:
-            contact.accountId ||
-            contact.boundPhoneId ||
-            deps.selectedPhoneId() ||
-            "baileys",
-        };
-        deps.prependChat(chat);
-        chats = [chat];
+      const existing = chatsByContact.get(contact.id) || [];
+      const chats = existing.filter(chat => !folderAccountId ||
+        (chat.accountId || chat.phoneId || contact.accountId || contact.boundPhoneId) === folderAccountId);
+      if (chats.length) {
+        for (const chat of chats) chatIds.add(chat.id);
+        continue;
       }
-      for (const chat of chats) {
-        if (movedChatIds.has(chat.id)) continue;
-        movedChatIds.add(chat.id);
-        deps.moveChatToFolder(chat.id, folderId, { removeClones: true });
-      }
+      const bridgeChatId = `bridge-chat-${contact.id}`;
+      const chat: ChatPreview = {
+        ...localContactChat(contact, now, selectedPhoneId || "baileys"),
+        id: existing.some(chat => chat.id === bridgeChatId) ? `${bridgeChatId}-${folderAccountId}` : bridgeChatId,
+        contactName: contact.name || phone,
+      };
+      newChats.push(chat);
+      chatIds.add(chat.id);
     }
   }
-
-  deps.recomputeStats();
-  // 这类导入是明确的批量写入动作，结束时立即落盘。
-  deps.persist(true);
-  deps.pushToast(
-    `导入完成 · 匹配 ${matched} · 新建 ${created} · 跳过 ${skipped}`,
-    "success"
-  );
-  return { matched, created, skipped };
+  return { newContacts, newChats, chatIds, result: { matched, created: newContacts.length, skipped } };
 }

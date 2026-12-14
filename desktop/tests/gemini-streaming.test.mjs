@@ -20,6 +20,8 @@ test('Gemini publishes a complete first suggestion before the remaining stream f
   await settle();
   assert.match(requestedUrl, /configured-model:streamGenerateContent\?alt=sse$/);
   assert.equal(body.generationConfig.responseMimeType, 'application/json');
+  assert.equal(body.generationConfig.responseJsonSchema.type, 'array');
+  assert.equal(body.generationConfig.responseJsonSchema.maxItems, 3);
   const text = '你好，引用 "{这不是对象}"。';
   const first = event('[' + JSON.stringify({ text }) + ',');
   const bytes = new TextEncoder().encode(first);
@@ -38,6 +40,23 @@ test('Gemini publishes a complete first suggestion before the remaining stream f
   assert.equal(result.fallback, false);
   assert.equal(result.suggestions.length, 3);
   assert.equal(updates.at(-1).suggestions.length, 3);
+});
+
+test('a single Gemini suggestion requests an array with exactly one item', async t => {
+  let body;
+  t.mock.method(globalThis, 'fetch', async (_url, opts) => {
+    body = JSON.parse(opts.body);
+    const text = '[{"text":"你好。","tone":"自然"}]';
+    return Response.json({ candidates: [{ content: { parts: [{ text }] } }] });
+  });
+  const result = await generateSuggestions({ id: 'a', name: 'A', tags: [] }, [], settings, { count: 1 });
+  const { responseMimeType, responseJsonSchema } = body.generationConfig;
+  assert.equal(responseMimeType, 'application/json');
+  assert.equal(responseJsonSchema?.type, 'array');
+  assert.equal(responseJsonSchema.minItems, 1);
+  assert.equal(responseJsonSchema.maxItems, 1);
+  assert.equal(responseJsonSchema.items.properties.text.type, 'string');
+  assert.deepEqual(result.suggestions.map(({ text, tone }) => ({ text, tone })), [{ text: '你好。', tone: '自然' }]);
 });
 
 test('ordinary Gemini callers retain the non-streaming API', async t => {

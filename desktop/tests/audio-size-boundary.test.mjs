@@ -13,3 +13,48 @@ test('ordinary audio accepts the expanded boundary and rejects excess bytes with
  }
  assert.deepEqual(sent,[15*1024*1024,MAX_AUDIO_BYTES]);
 });
+
+test('ordinary Ogg audio sends the Opus MIME declaration without changing its duration or bytes', async () => {
+  const opus = Buffer.alloc(47);
+  opus.write('OggS');
+  opus[5] = 2;
+  opus[26] = 1;
+  opus[27] = 19;
+  opus.write('OpusHead', 28);
+  const otherOgg = Buffer.from(opus);
+  otherOgg.write('\x01vorbis\x00', 28);
+  const payloads = [];
+  const handler = createBaileysRequestHandler({
+    token: 'test',
+    port: 17891,
+    connection: 'connected',
+    socket: {},
+    sendMessage: async (_jid, payload) => {
+      payloads.push(payload);
+      return { key: { id: 'mock' } };
+    },
+    resolveSendJid: async () => '15551234567@s.whatsapp.net',
+  });
+  for (const audio of [opus, otherOgg]) {
+    const req = Readable.from([JSON.stringify({
+      phoneE164: '+15551234567',
+      audioDataUrl: 'data:audio/ogg;base64,' + audio.toString('base64'),
+      mediaType: 'audio',
+      mimetype: 'audio/ogg',
+      ptt: false,
+      seconds: 1612,
+    })]);
+    Object.assign(req, { method: 'POST', url: '/send', headers: { 'x-wap-token': 'test' } });
+    const res = {
+      status: 0, body: '', setHeader() {},
+      writeHead(status) { this.status = status; },
+      end(body) { this.body = body; },
+    };
+    await handler(req, res);
+    assert.equal(res.status, 200, res.body);
+  }
+  assert.deepEqual(payloads, [
+    { audio: opus, mimetype: 'audio/ogg; codecs=opus', ptt: false, seconds: 1612 },
+    { audio: otherOgg, mimetype: 'audio/ogg', ptt: false, seconds: 1612 },
+  ]);
+});

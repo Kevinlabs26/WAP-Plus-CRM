@@ -6,7 +6,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
-import { createCipheriv } from 'node:crypto';
+import { createCipheriv, createHmac } from 'node:crypto';
 import { getMediaKeys } from 'baileys';
 import { isPublicAddress, validateRemoteMediaUrl, downloadRemoteMedia } from '../baileys-bridge/remoteMedia.mjs';
 import { downloadSafeMediaMessage, createMediaDownloader } from '../baileys-bridge/mediaDownload.mjs';
@@ -83,18 +83,22 @@ test('media follows public redirects, bounds bytes and catches DNS rebinding on 
 
 test('inbound ciphertext is downloaded safely then decrypted by the original SDK in memory', async t => {
   const mediaKey = Buffer.alloc(32, 7);
-  const { cipherKey, iv } = await getMediaKeys(mediaKey, 'image');
+  const { cipherKey, iv, macKey } = await getMediaKeys(mediaKey, 'image');
   const plain = Buffer.from('bounded image bytes');
   const cipher = createCipheriv('aes-256-cbc', cipherKey, iv);
-  const encrypted = Buffer.concat([cipher.update(plain), cipher.final(), Buffer.alloc(10)]);
-  const requests = mockNetwork(t, [{ body: encrypted }]);
+  const ciphertext = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const mac = createHmac('sha256', macKey).update(iv).update(ciphertext).digest().subarray(0, 10);
+  const encrypted = Buffer.concat([ciphertext, mac]);
+  const tampered = Buffer.concat([ciphertext, Buffer.alloc(10)]);
+  const requests = mockNetwork(t, [{ body: encrypted }, { body: tampered }]);
   const message = { message: { imageMessage: { mediaKey, directPath: '/media', url: 'https://mmg.whatsapp.net/old' } } };
   const stream = await downloadSafeMediaMessage(message, 100);
   assert.deepEqual(await readBoundedStream(stream, 100), plain);
   assert.equal(message.message.imageMessage.url, 'https://mmg.whatsapp.net/old');
   assert.deepEqual(requests, ['https://mmg.whatsapp.net/media']);
+  await assert.rejects(downloadSafeMediaMessage(message, 100), { code: 'ERR_MEDIA_DECRYPT_MAC' });
   await assert.rejects(downloadSafeMediaMessage({ message: { imageMessage: { mediaKey, url: 'https://attacker.example/a' } } }, 100));
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 2);
 });
 
 test('reupload URL is checked again instead of letting SDK fetch it directly', async t => {

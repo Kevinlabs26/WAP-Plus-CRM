@@ -4,7 +4,9 @@ import {
 } from "@/lib/storage";
 import { calcStats } from "./calcStats";
 import { stripRetiredAiSettings } from "@/lib/retiredAiServices";
-import { importPhonesToFolder } from "./importPhonesToFolder";
+import { planFolderPhoneImport } from "./importPhonesToFolder";
+import { folderMembershipPatch } from "./chatFolderActions";
+import { createActivity } from "./activityActions";
 import {
   exportBackup as exportBackupAction,
   exportContactsCsv as exportContactsCsvAction,
@@ -13,8 +15,9 @@ import type { AppState, SliceContext } from "./types";
 import { deferDuringRestore, isDataRestoreActive } from "./restoreGuard";
 import { persist } from "./persist";
 import type { ScheduledMessage } from "@/types/crm";
-import { removeSalesStage, resolveSalesStageLabel } from "@/lib/contactWorkflow";
-import { MAX_QUICK_REPLIES, MAX_RECENT_QUICK_REPLIES, normalizeQuickReplyIds } from "@/lib/quickReplies";
+import { isGroupWelcomeTask } from "@/lib/groupWelcome";
+import { removeSalesStage, resolveActiveSalesStage, resolveSalesStageLabel } from "@/lib/contactWorkflow";
+import { MAX_RECENT_QUICK_REPLIES, normalizeQuickReplyIds } from "@/lib/quickReplies";
 
 let lastSecretSaveErrorAt = 0;
 
@@ -43,7 +46,7 @@ export function createSettingsActionsSlice({
     const generation = ++secretSaveGeneration;
     const next = get().settings;
     const snapshot = {
-      openaiKey: next.openaiKey, groqKey: next.groqKey, geminiKey: next.geminiKey,
+      openaiKey: next.openaiKey, groqKey: next.groqKey, geminiKey: next.geminiKey, vertexCredential: next.vertexCredential,
       openrouterKey: next.openrouterKey, customAiKey: next.customAiKey,
       transcriptionApiKey: next.transcriptionApiKey, translationApiKey: next.translationApiKey, bridgeToken: next.bridgeToken,
     };
@@ -99,8 +102,8 @@ export function createSettingsActionsSlice({
       }
       return deleted;
     },
-    updateSettings: (patch) => {
-      if (deferDuringRestore(() => get().updateSettings(patch))) return;
+    updateSettings: (patch, options) => {
+      if (deferDuringRestore(() => get().updateSettings(patch, options))) return;
       let changed = false;
       set((state) => {
         const previousView = state.settings.accountViewMode;
@@ -123,10 +126,13 @@ export function createSettingsActionsSlice({
         if (!changed) return state;
         stripRetiredAiSettings(next);
         if (patch.quickReplies !== undefined || patch.quickReplyPinnedIds !== undefined) {
-          next.quickReplyPinnedIds = normalizeQuickReplyIds(next.quickReplyPinnedIds, next.quickReplies, MAX_QUICK_REPLIES);
+          next.quickReplyPinnedIds = normalizeQuickReplyIds(next.quickReplyPinnedIds, next.quickReplies);
         }
         if (patch.quickReplies !== undefined || patch.quickReplyRecentIds !== undefined) {
           next.quickReplyRecentIds = normalizeQuickReplyIds(next.quickReplyRecentIds, next.quickReplies, MAX_RECENT_QUICK_REPLIES);
+        }
+        if (patch.composerQuickAccessTabs !== undefined) {
+          next.composerQuickAccessTabs = [...new Set((next.composerQuickAccessTabs || []).filter(tab => tab === "quick-replies" || tab === "images"))];
         }
         return {
           settings: next,
@@ -139,7 +145,7 @@ export function createSettingsActionsSlice({
         };
       });
       const secretPatch = patch.openaiKey !== undefined || patch.groqKey !== undefined ||
-        patch.geminiKey !== undefined ||
+        patch.geminiKey !== undefined || patch.vertexCredential !== undefined ||
         patch.openrouterKey !== undefined || patch.customAiKey !== undefined ||
         patch.transcriptionApiKey !== undefined || patch.translationApiKey !== undefined || patch.bridgeToken !== undefined;
       if (getStorageEngine() === "sqlite" && secretPatch && (changed || get().secretSaveStatus === "failed")) {
@@ -150,13 +156,18 @@ export function createSettingsActionsSlice({
         // 否则用户马上刷新时，内存里的新分组会被旧数据库覆盖回来。
         const structureChanged =
           patch.chatFolders !== undefined || patch.chatFolderClones !== undefined ||
-          patch.salesStageOrder !== undefined || patch.salesStageLabels !== undefined;
-        persist(get, structureChanged);
+          patch.salesStageOrder !== undefined || patch.salesStageLabels !== undefined ||
+          patch.musePrivacyByAccountId !== undefined || patch.groupWelcomeRules !== undefined;
+        persist(get, structureChanged && !options?.deferPersist);
       }
     },
 
     scheduleMessage: (input) => {
-      if ((get().settings.scheduledMessages || []).length >= 200) {
+      if (input.channelId === "android_bridge" && !input.deviceId?.trim()) {
+        get().pushToast("请先选择发送这条定时消息的 Android 手机", "error");
+        return null;
+      }
+      if ((get().settings.scheduledMessages || []).filter(task => !isGroupWelcomeTask(task.id)).length >= 200) {
         get().pushToast("定时记录已达 200 条，请先删除已结束的记录", "error");
         return null;
       }
@@ -205,6 +216,10 @@ export function createSettingsActionsSlice({
         const due = Date.parse(patch.dueAt);
         const text = (patch.text ?? current?.text ?? "").trim();
         if (!current || current.status !== "expired" || !Number.isFinite(due) || due <= Date.now() || !text || text.length > 4000) return false;
+        if (current.channelId === "android_bridge" && !current.deviceId?.trim()) {
+          get().pushToast("定时消息没有绑定 Android 手机，请重新创建", "error");
+          return false;
+        }
         patch = { ...patch, dueAt: new Date(due).toISOString(), text, status: "pending", messageId: undefined, error: undefined };
       }
       let changed = false;
@@ -282,21 +297,44 @@ export function createSettingsActionsSlice({
     },
 
     importPhonesToFolder: (folderId, rawText) => {
-      return importPhonesToFolder(folderId, rawText, {
-        getFolder: (id) =>
-          (get().settings.chatFolders || []).find((folder) => folder.id === id),
-        getContacts: () => get().contacts,
-        getChats: () => get().chats,
-        defaultAccountId: () => get().settings.activeAccountId,
-        selectedPhoneId: () => get().selectedPhoneId,
-        addContact: (contact) => get().addContact(contact),
-        prependChat: (chat) => set((state) => ({ chats: [chat, ...state.chats] })),
-        moveChatToFolder: (chatId, id, options) => get().moveChatToFolder(chatId, id, options),
-        recomputeStats: () => get().recomputeStats(),
-        // importPhonesToFolder 会在批次结束时请求立即保存完整快照。
-        persist: (immediate = false) => persist(get, immediate),
-        pushToast: (message, tone) => get().pushToast(message, tone),
+      if (deferDuringRestore(() => get().importPhonesToFolder(folderId, rawText))) return { matched: 0, created: 0, skipped: 0 };
+      const state = get();
+      const folder = (state.settings.chatFolders || []).find(item => item.id === folderId);
+      if (!folder) {
+        state.pushToast("分组不存在", "error");
+        return { matched: 0, created: 0, skipped: 0 };
+      }
+      const { newContacts, newChats, chatIds, result } = planFolderPhoneImport(rawText, {
+        contacts: state.contacts,
+        chats: state.chats,
+        folderAccountId: folder.scope?.type === "account" ? folder.scope.accountId : undefined,
+        defaultAccountId: state.settings.activeAccountId,
+        selectedPhoneId: state.selectedPhoneId,
+        stage: resolveActiveSalesStage("new", state.settings.salesStageOrder),
       });
+      const folders = folderMembershipPatch(state.settings, chatIds, folderId, true);
+      if (folders && (newChats.length || Object.keys(folders).length)) {
+        const contacts = newContacts.length ? [...state.contacts, ...newContacts] : state.contacts;
+        const chats = newChats.length ? [...newChats.reverse(), ...state.chats] : state.chats;
+        const selected = newContacts.at(-1);
+        set({
+          contacts,
+          chats,
+          settings: { ...state.settings, ...folders },
+          ...(newChats.length ? { stats: calcStats(chats, state.followUps, contacts, state.messages) } : {}),
+          ...(selected ? {
+            selectedContactId: selected.id,
+            selectedChatId: `chat-${selected.id}`,
+            activeNav: "chats",
+            activities: [...newContacts.slice(-2000).reverse().map(contact =>
+              createActivity(contact.id, "contact_created", "创建客户", `来源 ${contact.source}`)
+            ), ...state.activities].slice(0, 2000),
+          } : {}),
+        });
+        persist(get, true);
+      }
+      state.pushToast(`导入完成 · 匹配 ${result.matched} · 新建 ${result.created} · 跳过 ${result.skipped}`, "success");
+      return result;
     },
 
     exportBackup: async (includeMedia = false) => {

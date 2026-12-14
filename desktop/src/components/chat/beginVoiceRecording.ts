@@ -31,10 +31,10 @@ type BeginVoiceRecordingDeps = {
   voicePressRef: MutableRefObject<boolean>;
   voiceRequestRef: MutableRefObject<number>;
   voiceSessionRef: MutableRefObject<VoiceSession | null>;
-  voiceTimerRef: MutableRefObject<number | null>;
+  voiceTimerRef?: MutableRefObject<number | null>;
   setRecording: (recording: boolean) => void;
   setVoicePaused: (paused: boolean) => void;
-  setRecordSec: (seconds: number) => void;
+  setRecordSec?: (seconds: number) => void;
 };
 
 export function clearVoiceTimer(timerRef: MutableRefObject<number | null>) {
@@ -77,11 +77,14 @@ export async function beginVoiceRecording(deps: BeginVoiceRecordingDeps) {
     deps.voiceSessionRef.current = session;
     deps.setRecording(true);
     deps.setVoicePaused(false);
-    deps.setRecordSec(0);
-    clearVoiceTimer(deps.voiceTimerRef);
-    deps.voiceTimerRef.current = window.setInterval(() => {
-      deps.setRecordSec(session.durationSec());
-    }, 200);
+    deps.setRecordSec?.(0);
+    if (deps.voiceTimerRef && deps.setRecordSec) {
+      const updateSeconds = deps.setRecordSec;
+      clearVoiceTimer(deps.voiceTimerRef);
+      deps.voiceTimerRef.current = window.setInterval(() => {
+        updateSeconds(session.durationSec());
+      }, 200);
+    }
   } catch (e) {
     if (request !== deps.voiceRequestRef.current) return;
     deps.voicePressRef.current = false;

@@ -1,4 +1,5 @@
 import { describeMessage, unwrapContent } from "./messageDescribe.mjs";
+import { directReceiptAlternate, historyRecipientReceipt, strongerReceipt } from "./deliveryReceipts.mjs";
 import {
   isHumanName,
   isLidJid,
@@ -341,6 +342,21 @@ export function createMessageIngest(deps) {
       }
     })();
 
+    let alternate = directReceiptAlternate(jid, key.remoteJidAlt);
+    if (!alternate && fromMe && isLidJid(jid) && message.userReceipt?.length) {
+      // In one-to-one history the receipt identifies the recipient even when remoteJidAlt is missing.
+      const recipients = new Set(message.userReceipt.map(receipt => directReceiptAlternate(jid, receipt?.userJid))
+        .filter(address => address && !isSelfJid(address)));
+      if (recipients.size === 1) alternate = recipients.values().next().value;
+    }
+    const receipt = fromMe && key.id
+      ? strongerReceipt(historyRecipientReceipt(message, alternate),
+          strongerReceipt(deps.recentRecipientReceipts?.get(jid, key.id),
+            alternate && deps.recentRecipientReceipts?.get(alternate, key.id)))
+      : undefined;
+    const previous = messages.get(key.id);
+    const previousReceipt = fromMe && previous?.waKey?.fromMe === true &&
+      [jid, alternate].includes(previous.waKey.remoteJid) ? previous.waReceiptStatus : undefined;
     const item = {
       id: key.id || `${jid}:${sentAt}`,
       jid: contact.jid,
@@ -362,6 +378,7 @@ export function createMessageIngest(deps) {
       senderAvatarUrl: isGroup ? senderAvatarUrl : undefined,
       body,
       direction: fromMe ? "out" : "in",
+      waReceiptStatus: strongerReceipt(previousReceipt, receipt),
       sentAt,
       avatarUrl: isGroup
         ? senderAvatarUrl || ""
@@ -381,6 +398,7 @@ export function createMessageIngest(deps) {
       // 协议操作用：撤回/已读/引用
       waKey: {
         remoteJid: key.remoteJid || jid,
+        ...(alternate ? { remoteJidAlt: alternate } : {}),
         fromMe: Boolean(key.fromMe),
         id: key.id || "",
         participant: key.participant || undefined,

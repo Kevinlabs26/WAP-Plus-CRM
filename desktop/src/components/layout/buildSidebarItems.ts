@@ -6,6 +6,7 @@ import {
 } from "./folderChatDisplay";
 import { phoneIdentity } from "../../features/multiWindow/identity.ts";
 import { LEAD_INBOX_FOLDER_ID } from "@/store/settingsDefaults";
+import { folderVisibleInAccountView } from "@/store/accountScope";
 
 export type SidebarVirtItem =
   | { kind: "hint"; id: string; text: string }
@@ -65,7 +66,10 @@ type BuildSidebarItemsArgs = {
   filteredChats: ChatPreview[];
   chatFolders: ChatFolder[];
   chatFolderClones: ChatFolderClone[];
+  dataAccountId?: string;
+  allowLegacyDefaultAlias?: boolean;
   contactById: ReadonlyMap<string, Contact>;
+  lastMsgAtByChat?: ReadonlyMap<string, string>;
   ungroupedCollapsed: boolean;
   query: string;
   folderDisplayName: (folder: ChatFolder) => string;
@@ -84,7 +88,7 @@ function chatHasContent(chat: ChatPreview): boolean {
 }
 
 /** 文件夹内只把有实际聊天内容的会话提到前面，分别保持两组原有手动顺序。 */
-function prioritizeFolderChats(chats: ChatPreview[]): ChatPreview[] {
+export function prioritizeFolderChats(chats: ChatPreview[]): ChatPreview[] {
   const withContent = chats.filter(chatHasContent);
   if (withContent.length === chats.length) return chats;
   return [...withContent, ...chats.filter((chat) => !chatHasContent(chat))];
@@ -109,7 +113,10 @@ export function buildSidebarItems({
   filteredChats,
   chatFolders,
   chatFolderClones,
+  dataAccountId = "",
+  allowLegacyDefaultAlias,
   contactById,
+  lastMsgAtByChat,
   ungroupedCollapsed,
   query,
   folderDisplayName,
@@ -126,7 +133,7 @@ export function buildSidebarItems({
   if (leadView) {
     const displayChats =
       isAllAccountsView && leadMergeAccounts
-        ? collapseAllAccountFolderChats(filteredChats, contactById)
+        ? collapseAllAccountFolderChats(filteredChats, contactById, lastMsgAtByChat)
         : filteredChats.map((chat) => ({
             chat,
             accountCount: 1,
@@ -207,19 +214,39 @@ export function buildSidebarItems({
   } else {
     // O(1) 查找：避免每个文件夹都 filter 全列表
     const chatById = new Map(filteredChats.map((ch) => [ch.id, ch]));
+    const acceptsMember = (folder: ChatFolder, chatId: string) => {
+      const chat = chatById.get(chatId);
+      if (!chat || folder.scope?.type !== "account") return true;
+      const contact = contactById.get(chat.contactId);
+      const accountId = chat.accountId || chat.phoneId || contact?.accountId || contact?.boundPhoneId;
+      return !accountId || folderVisibleInAccountView({
+        scope: folder.scope,
+        viewMode: { type: "account", accountId },
+        dataAccountId,
+        allowLegacyDefaultAlias,
+      });
+    };
+    const visibleFolders = chatFolders.map((folder) => {
+      if (folder.scope?.type !== "account") return folder;
+      return { ...folder, chatIds: folder.chatIds.filter((id) => acceptsMember(folder, id)) };
+    });
+    const folderById = new Map(visibleFolders.map((folder) => [folder.id, folder]));
     const primarySet = new Set<string>();
-    for (const f of chatFolders) {
+    for (const f of visibleFolders) {
       for (const id of f.chatIds) primarySet.add(id);
     }
     const clonesByFolder = new Map<string, ChatFolderClone[]>();
-    for (const cl of chatFolderClones) {
+    const visibleClones = chatFolderClones.filter((clone) => {
+      const folder = folderById.get(clone.folderId);
+      return folder && acceptsMember(folder, clone.sourceChatId);
+    });
+    for (const cl of visibleClones) {
       const arr = clonesByFolder.get(cl.folderId);
       if (arr) arr.push(cl);
       else clonesByFolder.set(cl.folderId, [cl]);
     }
-    const folderById = new Map(chatFolders.map((folder) => [folder.id, folder]));
     const childrenByParent = new Map<string, ChatFolder[]>();
-    for (const folder of chatFolders) {
+    for (const folder of visibleFolders) {
       if (!folder.parentId || !folderById.has(folder.parentId)) continue;
       const children = childrenByParent.get(folder.parentId) || [];
       children.push(folder);
@@ -228,8 +255,22 @@ export function buildSidebarItems({
     for (const children of childrenByParent.values()) {
       children.sort((a, b) => (b.sort || 0) - (a.sort || 0));
     }
+    const scopedMemberIds = new Set<string>();
+    const sharedPrimaryIds = new Set<string>();
+    for (const folder of visibleFolders) {
+      if (folder.scope?.type === "account") {
+        for (const id of folder.chatIds) scopedMemberIds.add(id);
+        for (const clone of clonesByFolder.get(folder.id) || []) scopedMemberIds.add(clone.sourceChatId);
+      } else {
+        for (const id of folder.chatIds) sharedPrimaryIds.add(id);
+      }
+    }
     const allAccountDisplayChats = isAllAccountsView
-      ? collapseAllAccountFolderChats(filteredChats, contactById)
+      ? collapseAllAccountFolderChats(
+          filteredChats.filter((chat) => !scopedMemberIds.has(chat.id) || sharedPrimaryIds.has(chat.id)),
+          contactById,
+          lastMsgAtByChat
+        )
       : [];
     const allAccountDisplayByChatId = new Map<string, FolderDisplayChat>();
     for (const item of allAccountDisplayChats) {
@@ -239,7 +280,7 @@ export function buildSidebarItems({
     }
     const leadDateChats = filteredChats.filter((chat) => leadDateGroupByChatId?.has(chat.id));
     const leadDateDisplayChats = isAllAccountsView && leadMergeAccounts
-      ? collapseAllAccountFolderChats(leadDateChats, contactById)
+      ? collapseAllAccountFolderChats(leadDateChats, contactById, lastMsgAtByChat)
       : leadDateChats.map((chat) => ({ chat, accountCount: 1, memberChatIds: [chat.id] }));
     const leadDateBlocks = new Map<string, { label: string; chats: FolderDisplayChat[] }>();
     for (const item of leadDateDisplayChats) {
@@ -249,11 +290,12 @@ export function buildSidebarItems({
       block.chats.push(item);
       leadDateBlocks.set(group.id, block);
     }
-    // 同一自然人在“全部账号”只保留一个主归属；分身仍可显式复制。
+    // “全部账号”只合并共享分组里的联系人，账号分组保留各自的会话。
     const claimedAllAccountChats = new Set<FolderDisplayChat>();
     const allAccountFolderChats = new Map<string, FolderDisplayChat[]>();
     if (isAllAccountsView) {
-      for (const folder of chatFolders) {
+      for (const folder of visibleFolders) {
+        if (folder.scope?.type === "account") continue;
         const folderChats: FolderDisplayChat[] = [];
         for (const chatId of folder.chatIds) {
           const item = allAccountDisplayByChatId.get(chatId);
@@ -270,19 +312,18 @@ export function buildSidebarItems({
       for (const chatId of item.memberChatIds) folderMemberIds.add(chatId);
       folderedAllAccountChats.add(item);
     }
-    for (const clone of chatFolderClones) {
-      if (!folderById.has(clone.folderId)) continue;
+    for (const clone of visibleClones) {
       folderMemberIds.add(clone.sourceChatId);
       const item = allAccountDisplayByChatId.get(clone.sourceChatId);
       if (item) folderedAllAccountChats.add(item);
     }
     const folderMemberIdentities = new Set(
       filteredChats
-        .filter((chat) => folderMemberIds.has(chat.id))
+        .filter((chat) => folderMemberIds.has(chat.id) && (!isAllAccountsView || !scopedMemberIds.has(chat.id)))
         .map((chat) => phoneIdentity(chat, contactById.get(chat.contactId)))
     );
     const displayChats = (folder: ChatFolder, chats: ChatPreview[]) => {
-      if (isAllAccountsView) {
+      if (isAllAccountsView && folder.scope?.type !== "account") {
         return prioritizeFolderDisplayChats(
           allAccountFolderChats.get(folder.id) || []
         );
@@ -296,7 +337,7 @@ export function buildSidebarItems({
     };
     type FolderStats = { total: number; unread: number; containsSelected: boolean };
     const ownFolderStats = new Map<string, FolderStats>();
-    for (const folder of chatFolders) {
+    for (const folder of visibleFolders) {
       const primaryChats = folder.chatIds
         .map((id) => chatById.get(id))
         .filter((chat): chat is ChatPreview => !!chat);
@@ -336,7 +377,7 @@ export function buildSidebarItems({
       folderStats.set(folderId, result);
       return result;
     };
-    for (const folder of chatFolders) getFolderStats(folder.id);
+    for (const folder of visibleFolders) getFolderStats(folder.id);
     const renderedFolders = new Set<string>();
     const appendFolder = (folder: ChatFolder, depth: number) => {
       if (renderedFolders.has(folder.id)) return;
@@ -400,7 +441,7 @@ export function buildSidebarItems({
       for (const item of primaryDisplayChats) {
         items.push({
           kind: "chat",
-          id: item.chat.id,
+          id: `folder-chat-${folder.id}-${item.chat.id}`,
           chat: item.chat,
           folderId: folder.id,
           folderDepth: depth,
@@ -428,7 +469,7 @@ export function buildSidebarItems({
       }
     };
 
-    for (const folder of chatFolders) {
+    for (const folder of visibleFolders) {
       if (!folder.parentId || !folderById.has(folder.parentId)) appendFolder(folder, 0);
     }
     const ungroupedDisplayChats = isAllAccountsView

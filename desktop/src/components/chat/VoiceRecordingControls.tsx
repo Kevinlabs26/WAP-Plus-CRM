@@ -1,9 +1,11 @@
 import { Pause, Play, Send, Square, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/i18n";
+import { VoiceRecordingWaveform } from "./VoiceRecordingWaveform";
 
 type Props = {
-  seconds: number;
+  seconds?: number;
+  readDurationSec?: () => number;
   paused: boolean;
   sending: boolean;
   readLevel: () => number;
@@ -21,6 +23,7 @@ function formatDuration(seconds: number) {
 
 export function VoiceRecordingControls({
   seconds,
+  readDurationSec,
   paused,
   sending,
   readLevel,
@@ -31,26 +34,34 @@ export function VoiceRecordingControls({
   previewUrl,
 }: Props) {
   const { t } = useI18n();
-  const [levels, setLevels] = useState<number[]>(() => Array(30).fill(0));
+  const readDurationRef = useRef(readDurationSec);
+  readDurationRef.current = readDurationSec;
+  const hasDurationReader = Boolean(readDurationSec);
+  const [elapsedSeconds, setElapsedSeconds] = useState(() =>
+    readDurationSec ? Math.max(0, Math.floor(readDurationSec())) : (seconds ?? 0)
+  );
+  const [signalOk, setSignalOk] = useState(false);
 
   useEffect(() => {
-    if (paused || previewUrl) return;
-    const sample = () => {
-      const next = Math.max(0, Math.min(1, readLevel()));
-      setLevels((current) => [...current.slice(1), next]);
+    if (!hasDurationReader) {
+      setElapsedSeconds(seconds ?? 0);
+      return;
+    }
+    const syncElapsed = () => {
+      const nextSeconds = Math.max(0, Math.floor(readDurationRef.current?.() ?? 0));
+      setElapsedSeconds((current) => (current === nextSeconds ? current : nextSeconds));
     };
-    sample();
-    const timer = window.setInterval(sample, 80);
-    return () => window.clearInterval(timer);
-  }, [paused, previewUrl, readLevel]);
+    syncElapsed();
+    if (paused || previewUrl) return;
+    const timerId = window.setInterval(syncElapsed, 250);
+    return () => window.clearInterval(timerId);
+  }, [hasDurationReader, paused, previewUrl, seconds]);
 
-  const recentPeak = Math.max(...levels.slice(-12));
-  const signalOk = recentPeak >= 0.04;
   const status = paused
     ? t("voice.statusPaused")
     : signalOk
       ? t("voice.statusOk")
-      : seconds >= 2
+      : elapsedSeconds >= 2
         ? t("voice.statusSilent")
         : t("voice.statusListening");
 
@@ -67,56 +78,58 @@ export function VoiceRecordingControls({
         <Trash2 className="h-4 w-4" />
       </button>
 
-      {previewUrl ? <audio controls src={previewUrl} preload="metadata" className="h-9 min-w-0 flex-1" aria-label={t("voice.previewAudio")} /> : <div className="flex min-w-0 flex-1 items-center gap-2">
-        <span
-          className={
-            paused
-              ? "h-2.5 w-2.5 rounded-full bg-zinc-500"
-              : "h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500"
-          }
+      {previewUrl ? (
+        <audio
+          controls
+          src={previewUrl}
+          preload="metadata"
+          className="h-9 min-w-0 flex-1"
+          aria-label={t("voice.previewAudio")}
         />
-        <span className="w-10 font-mono text-[14px] tabular-nums text-zinc-100">
-          {formatDuration(seconds)}
-        </span>
-        <div
-          className="flex h-7 min-w-20 flex-1 items-center justify-center gap-[2px] overflow-hidden"
-          aria-label={t("voice.waveform", { status })}
-        >
-          {levels.map((level, index) => (
-            <span
-              key={index}
-              className={
-                signalOk && !paused
-                  ? "w-[3px] shrink-0 rounded-full bg-emerald-400/90 transition-[height] duration-75"
-                  : "w-[3px] shrink-0 rounded-full bg-zinc-600 transition-[height] duration-75"
-              }
-              style={{ height: `${Math.max(3, Math.round(level * 25))}px` }}
-            />
-          ))}
+      ) : (
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span
+            className={
+              paused
+                ? "h-2.5 w-2.5 rounded-full bg-zinc-500"
+                : "h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500"
+            }
+          />
+          <span className="w-10 font-mono text-[14px] tabular-nums text-zinc-100">
+            {formatDuration(elapsedSeconds)}
+          </span>
+          <VoiceRecordingWaveform
+            paused={paused}
+            readLevel={readLevel}
+            onSignalChange={setSignalOk}
+            ariaLabel={t("voice.waveform", { status })}
+          />
+          <span
+            className={
+              signalOk && !paused
+                ? "text-2xs text-emerald-400"
+                : elapsedSeconds >= 2 && !paused
+                  ? "text-2xs text-amber-400"
+                  : "text-2xs text-zinc-500"
+            }
+          >
+            {status}
+          </span>
         </div>
-        <span
-          className={
-            signalOk && !paused
-              ? "text-2xs text-emerald-400"
-              : seconds >= 2 && !paused
-                ? "text-2xs text-amber-400"
-                : "text-2xs text-zinc-500"
-          }
-        >
-          {status}
-        </span>
-      </div>}
+      )}
 
-      {!previewUrl && <button
-        type="button"
-        title={paused ? t("voice.resume") : t("voice.pause")}
-        aria-label={paused ? t("voice.resume") : t("voice.pause")}
-        disabled={sending}
-        className="rounded-full p-2 text-rose-400 hover:bg-zinc-800 disabled:opacity-40"
-        onClick={onTogglePause}
-      >
-        {paused ? <Play className="h-5 w-5" /> : <Pause className="h-5 w-5" />}
-      </button>}
+      {!previewUrl && (
+        <button
+          type="button"
+          title={paused ? t("voice.resume") : t("voice.pause")}
+          aria-label={paused ? t("voice.resume") : t("voice.pause")}
+          disabled={sending}
+          className="rounded-full p-2 text-rose-400 hover:bg-zinc-800 disabled:opacity-40"
+          onClick={onTogglePause}
+        >
+          {paused ? <Play className="h-5 w-5" /> : <Pause className="h-5 w-5" />}
+        </button>
+      )}
 
       <button
         type="button"

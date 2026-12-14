@@ -11,7 +11,7 @@ const diagnostics = readFileSync(
   "utf8"
 );
 const watcher = readFileSync(
-  new URL("../src/components/bridge/BaileysWatcher.tsx", import.meta.url),
+  new URL("../src/components/bridge/baileysIngestScheduler.ts", import.meta.url),
   "utf8"
 );
 const bridgeWatcher = readFileSync(

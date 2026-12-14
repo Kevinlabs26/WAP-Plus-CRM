@@ -6,9 +6,13 @@ const out=await build({entryPoints:[fileURLToPath(new URL('../src/lib/scheduledP
 const {planItemReceipt,estimatePlanMinutes}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text+'\n//# sourceURL=batch-progress-test.js').toString('base64'));
 
 test('a sequence is delivered or read only when every step has that receipt',()=>{
- const item={status:'sent',messageIds:['first','second']};const messages=new Map([['first',{deliveryStatus:'read'}],['second',{deliveryStatus:'sent'}]]);
- assert.equal(planItemReceipt(item,messages),'submitted');messages.get('second').deliveryStatus='delivered';assert.equal(planItemReceipt(item,messages),'delivered');
- messages.get('second').deliveryStatus='played';assert.equal(planItemReceipt(item,messages),'read');messages.delete('second');assert.equal(planItemReceipt(item,messages),'submitted');
+ const item={status:'sent',accountId:'sender',recipient:'+12025550101',messageIds:['first','second']};
+ const route={direction:'out',accountId:item.accountId,phoneE164:item.recipient};
+ const messages=new Map([['first',{...route,waReceiptStatus:'read'}],['second',{...route,deliveryStatus:'delivered'}]]);
+ assert.equal(planItemReceipt(item,messages),'submitted');messages.get('second').waReceiptStatus='delivered';assert.equal(planItemReceipt(item,messages),'delivered');
+ messages.get('second').waReceiptStatus='played';assert.equal(planItemReceipt(item,messages),'read');
+ messages.get('second').phoneE164='+12025550102';assert.equal(planItemReceipt(item,messages),'submitted');
+ messages.delete('second');assert.equal(planItemReceipt(item,messages),'submitted');
  assert.equal(planItemReceipt({...item,status:'unknown'},messages),'submitted');
 });
 

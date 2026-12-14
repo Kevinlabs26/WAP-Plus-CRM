@@ -3,6 +3,7 @@ import { SectionLabel } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { AiServiceFields } from "./SettingsAiPanel";
 import { getTranslationSettings, translationSettingsPatch } from "@/lib/translationConfig";
+import { TRANSLATE_LANGS } from "@/lib/translateDraft";
 
 export function SettingsTranslationPanel() {
   const { t } = useI18n();
@@ -39,17 +40,11 @@ export function SettingsTranslationPanel() {
               className="ui-control mt-1 w-full px-2.5 text-[13px]"
             >
               <option value="">{t("settingsAi.autoDetectLanguage")}</option>
-              <option value="zh">中文</option>
-              <option value="en">English</option>
-              <option value="fr">Français</option>
-              <option value="es">Español</option>
-              <option value="de">Deutsch</option>
-              <option value="pt">Português</option>
-              <option value="ru">Русский</option>
-              <option value="ar">العربية</option>
-              <option value="sw">Kiswahili</option>
-              <option value="ja">日本語</option>
-              <option value="ko">한국어</option>
+              {TRANSLATE_LANGS.map((lang) => (
+                <option key={lang.code} value={lang.code}>
+                  {lang.label}
+                </option>
+              ))}
             </select>
           </label>
 </div>
@@ -68,17 +63,11 @@ export function SettingsTranslationPanel() {
             }
             className="ui-control mt-1 w-full px-2.5 text-[13px]"
           >
-            <option value="en">English</option>
-            <option value="zh">中文</option>
-            <option value="fr">Français</option>
-            <option value="es">Español</option>
-            <option value="de">Deutsch</option>
-            <option value="pt">Português</option>
-            <option value="ru">Русский</option>
-            <option value="ar">العربية</option>
-            <option value="sw">Kiswahili</option>
-            <option value="ja">日本語</option>
-            <option value="ko">한국어</option>
+            {TRANSLATE_LANGS.map((lang) => (
+              <option key={lang.code} value={lang.code}>
+                {lang.label}
+              </option>
+            ))}
           </select>
         </label>
       </section>

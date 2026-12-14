@@ -38,3 +38,21 @@ export function isComposerTypingBusy(
   if (typeof document !== "undefined" && document.hidden) return false;
   return lastInputAt > 0 && now - lastInputAt < holdMs;
 }
+
+const activeVoiceRecordingOwners = new Set<object>();
+
+/** Tracks whether any chat composer is currently recording a voice note. */
+export function setVoiceRecordingActive(owner: object, active: boolean): void {
+  if (active) activeVoiceRecordingOwners.add(owner);
+  else activeVoiceRecordingOwners.delete(owner);
+}
+
+/** Returns true when at least one voice recording session is active. */
+export function isVoiceRecordingActive(): boolean {
+  return activeVoiceRecordingOwners.size > 0;
+}
+
+/** Clears all active voice recording markers (intended for test isolation). */
+export function clearVoiceRecordingActive(): void {
+  activeVoiceRecordingOwners.clear();
+}

@@ -48,7 +48,7 @@ WAP Plus CRM/
 ├── docs/                 # Requirements, architecture, channel, and protocol docs
 │   └── protocol-plan/    # Historical protocol notes, not the current source of truth
 ├── shared/               # Shared protocol definitions and contract fixtures
-├── desktop/              # Tauri 2 + React + TypeScript + Drizzle desktop app
+├── desktop/              # Tauri 2 + React + TypeScript + SQLite (SQLCipher) desktop app
 │   ├── src/              # Conversation, CRM, and settings UI
 │   ├── baileys-bridge/   # Embedded Baileys Node sidecar
 │   └── src-tauri/        # Rust host for ADB, Bridge, and Baileys processes
@@ -145,7 +145,7 @@ See the [Android guide](android/README.md) for details.
 
 | Area | Technology |
 |---|---|
-| Desktop | Tauri 2 · React · TypeScript · Tailwind · Zustand · Drizzle · SQLite |
+| Desktop | Tauri 2 · React · TypeScript · Tailwind · Zustand · Rust rusqlite · SQLCipher |
 | Default channel | Embedded Baileys via a desktop sidecar |
 | Fallback channel | Android Bridge with Kotlin, Accessibility, Overlay, and ADB |
 | Protocol | JSON envelopes over TCP/WebSocket/ADB |

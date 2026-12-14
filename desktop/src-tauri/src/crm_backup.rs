@@ -12,7 +12,7 @@ pub(crate) const BACKUP_ENCRYPTION_MAGIC: &[u8] = b"WAPCRM-DPAPI-1\0";
 const BACKUP_ENCRYPTION_CHUNK: usize = 512 * 1024;
 
 pub(crate) fn protect_backup(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let chunks = bytes.chunks(BACKUP_ENCRYPTION_CHUNK).collect::<Vec<_>>();
         let mut output = BACKUP_ENCRYPTION_MAGIC.to_vec();
@@ -25,7 +25,7 @@ pub(crate) fn protect_backup(bytes: &[u8]) -> Result<Vec<u8>, String> {
         }
         return Ok(output);
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     Ok(bytes.to_vec())
 }
 
@@ -33,7 +33,7 @@ pub(crate) fn unprotect_backup(bytes: &[u8], limit: u64) -> Result<Vec<u8>, Stri
     if !bytes.starts_with(BACKUP_ENCRYPTION_MAGIC) {
         return Ok(bytes.to_vec());
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let mut cursor = BACKUP_ENCRYPTION_MAGIC.len();
         let count_end = cursor.checked_add(4).ok_or("备份加密格式无效")?;
@@ -71,7 +71,7 @@ pub(crate) fn unprotect_backup(bytes: &[u8], limit: u64) -> Result<Vec<u8>, Stri
         }
         return Ok(output);
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     Err("此备份由 Windows 账号加密，需在原 Windows 账号下恢复".into())
 }
 
@@ -227,12 +227,15 @@ fn validate(content: &str) -> Result<serde_json::Value, String> {
         "openaiKey",
         "groqKey",
         "geminiKey",
+        "vertexCredential",
         "deepseekKey",
         "qwenKey",
         "zhipuKey",
         "openrouterKey",
         "customAiKey",
         "transcriptionApiKey",
+        "translationApiKey",
+        "museBlockedTerms",
         "bridgeToken",
     ] {
         if value["settingsSafe"].get(key).is_some() {
@@ -809,6 +812,13 @@ mod tests {
             "\"settingsSafe\":{\"openaiKey\":\"fixture\"}",
         );
         assert!(save(&dir, &unsafe_content, "2026-10-09").is_err());
+        for forbidden_key in ["vertexCredential", "translationApiKey", "museBlockedTerms"] {
+            let forbidden_content = content.replace(
+                "\"settingsSafe\":{}",
+                &format!("\"settingsSafe\":{{\"{forbidden_key}\":\"fixture\"}}"),
+            );
+            assert_eq!(validate(&forbidden_content).unwrap_err(), "备份不能包含密钥");
+        }
         assert_eq!(
             read_file(&dir.join("crm-2026-10-09.json"), FILE_LIMIT as u64).unwrap(),
             content

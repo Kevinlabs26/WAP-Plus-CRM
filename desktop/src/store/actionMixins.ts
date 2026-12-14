@@ -16,7 +16,15 @@ export function createActionMixins({ set, get }: SliceContext) {
   const resolveStage = (stage: string | undefined) => resolveActiveSalesStage(stage, get().settings.salesStageOrder);
   const chatFolderActions = createChatFolderActions({
     getSettings: () => get().settings,
-    updateSettings: (patch) => get().updateSettings(patch),
+    getChatAccountId: (chatId) => {
+      const state = get();
+      const chat = state.chats.find((item) => item.id === chatId);
+      if (!chat) return;
+      const contact = state.contacts.find((item) => item.id === chat.contactId);
+      return chat.accountId || chat.phoneId || contact?.accountId || contact?.boundPhoneId ||
+        state.settings.liveBaileysAccountId || state.settings.activeAccountId;
+    },
+    updateSettings: (patch, options) => get().updateSettings(patch, options),
     pushToast: (message, tone) => get().pushToast(message, tone),
   });
   const followUpActions = createFollowUpActions({
@@ -65,6 +73,7 @@ export function createActionMixins({ set, get }: SliceContext) {
     getState: () => ({
       contacts: get().contacts,
       chats: get().chats,
+      messages: get().messages,
       settings: get().settings,
       selectedPhoneId: get().selectedPhoneId,
       selectedContactId: get().selectedContactId,

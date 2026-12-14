@@ -23,6 +23,17 @@ export function parseDataUrl(dataUrl) {
   };
 }
 
+export function whatsappAudioMime(buf, fallback) {
+  // The Opus identification packet starts after the first Ogg page's lacing table.
+  const firstPacket = 27 + buf[26];
+  if (buf.length >= firstPacket + 19 && buf.toString("ascii", 0, 4) === "OggS" &&
+      buf[4] === 0 && (buf[5] & 2) !== 0 && buf[26] > 0 && buf[27] >= 19 &&
+      buf.toString("ascii", firstPacket, firstPacket + 8) === "OpusHead") {
+    return "audio/ogg; codecs=opus";
+  }
+  return fallback;
+}
+
 function runFfmpeg(
   args,
   { timeoutMs, notFoundMessage, label, captureStdout = false },

@@ -304,15 +304,50 @@ test("one contact can keep a separately selected account conversation", () => {
 });
 
 test("switching a person thread does not change the top account scope", () => {
-  for (const file of [
-    "../src/components/chat/ChatPanel.tsx",
-    "../src/components/crm/CrmAiPanel.tsx",
-  ]) {
-    const source = readFileSync(join(__dirname, file), "utf8");
-    assert.doesNotMatch(
-      source,
-      /updateSettings\(\{\s*activeAccountId:\s*row\.accountId/
-    );
-    assert.match(source, /setSelectedChat\(row\.chatId, row\.accountId\)/);
+  const source = readFileSync(join(__dirname, "../src/components/chat/ChatPanel.tsx"), "utf8");
+  assert.doesNotMatch(source, /updateSettings\(\{\s*activeAccountId:\s*row\.accountId/);
+  assert.match(source, /setSelectedChat\(row\.chatId, row\.accountId\)/);
+});
+
+test("group-send history follows each chat account even when its contact is owned by account one", () => {
+  const contact = { id: "c1", name: "A", phone: "+12025550123", accountId: "wa-1" };
+  const sibling = { ...contact, id: "c2", accountId: "wa-2" };
+  for (const accountId of ["wa-2", "wa-3", "wa-4"]) {
+    const sent = { id: "sent", contactId: contact.id, accountId, lastMessage: "[语音]", hasMessageHistory: true, updatedAt: "2026-01-02" };
+    for (const placeholders of [[], [
+      { ...sent, id: "imported", accountId: "wa-1", lastMessage: "", hasMessageHistory: false },
+      { ...sent, id: "synced", contactId: sibling.id, accountId: "wa-2", lastMessage: "", hasMessageHistory: false },
+    ]]) {
+      const rows = buildPersonThreadRows({
+        contacts: [contact, sibling], chats: [...placeholders, sent], messages: [], seed: contact,
+      });
+      assert.deepEqual(rows.map(row => [row.accountId, row.chatId]), [[accountId, "sent"]]);
+    }
   }
+});
+
+test("a sent broadcast voice note opens its stored transcript and counts only for its sender", () => {
+  const contact = { id: "c1", name: "A", phone: "+12025550123", accountId: "wa-1" };
+  const archived = { id: "old", contactId: contact.id, accountId: "wa-1", lastMessage: "[语音 13s]", hasMessageHistory: false };
+  const empty = { ...archived, id: "empty", accountId: "wa-4", lastMessage: "" };
+  const voice = { id: "voice", chatId: "old", direction: "out", accountId: "wa-4", deviceId: "wa-1",
+    systemKind: "broadcast_campaign", mediaType: "audio", deliveryStatus: "sent", body: "[语音 13s]",
+    sentAt: "2026-11-27T21:24:00Z" };
+  const options = { contacts: [contact], chats: [empty, archived], seed: contact, selectedChatId: "empty", focusAccountId: "wa-4" };
+  const [row, ...others] = buildPersonThreadRows({ ...options, messages: [voice] });
+  assert.deepEqual([row.accountId, row.chatId, row.hasActivity], ["wa-4", "old", true]);
+  assert.deepEqual(others, []);
+  assert.deepEqual(filterMessagesForAccount([voice], row.accountId), [voice]);
+  assert.deepEqual(filterMessagesForAccount([voice], "wa-1"), []);
+  assert.equal(buildPersonThreadRows({ ...options, messages: [{ ...voice, deliveryStatus: "pending" }] }).length, 0);
+
+  const cached = { ...archived, lastSuccessfulOutgoing: { at: voice.sentAt, accountId: "wa-4" } };
+  const rowsFromDisk = buildPersonThreadRows({ ...options, chats: [empty, cached], messages: [] });
+  assert.deepEqual(rowsFromDisk.map(row => [row.accountId, row.chatId]), [["wa-4", "old"]]);
+  const directChat = { ...cached, accountId: "wa-4" };
+  assert.deepEqual(
+    buildPersonThreadRows({ ...options, chats: [empty, directChat], messages: [voice] })
+      .map(row => [row.accountId, row.chatId]),
+    [["wa-4", "old"]]
+  );
 });

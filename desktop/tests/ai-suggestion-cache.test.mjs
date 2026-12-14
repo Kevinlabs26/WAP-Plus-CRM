@@ -80,3 +80,25 @@ test('cancelling pending suggestions aborts transport, rejects late results and 
   assert.equal(cache.get('cancel').result, retry, 'an obsolete completion cannot evict the new result');
   cache.cancelPending('cancel'); assert.equal(cache.get('cancel').result, result);
 });
+
+test('slow generations under five minutes receive a full five-minute validity window after completion', async t => {
+  let now = 500_000;
+  t.mock.method(Date, 'now', () => now);
+  const cache = createSuggestionCache();
+  let finish;
+  const slow = cache.request('slow', () => new Promise(resolve => { finish = resolve; }));
+  now += 3 * 60_000;
+  finish(result);
+  assert.equal(await slow, result);
+  now += 4 * 60_000;
+  assert.ok(cache.get('slow'), 'still valid 4 minutes after completion even though 7 minutes elapsed since start');
+  now += 60_000;
+  assert.equal(cache.get('slow'), undefined, 'expires 5 minutes after completion');
+
+  let finishTooLate;
+  const stalled = cache.request('stalled', () => new Promise(resolve => { finishTooLate = resolve; }));
+  now += SUGGESTION_MAX_AGE_MS;
+  finishTooLate(result);
+  await assert.rejects(stalled, /expired/);
+  assert.equal(cache.get('stalled'), undefined);
+});

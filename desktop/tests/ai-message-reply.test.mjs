@@ -155,6 +155,30 @@ test('service failure and fallback never fill fabricated replies and release the
   }
 });
 
+test('a local draft shows when generation started and keeps a timeout visible until retry', async t => {
+  const now = t.mock.method(Date, 'now', () => 10_000);
+  const f = fixture();
+  f.state.settings.aiProvider = 'ollama';
+
+  const run = f.render().aiReply(target);
+  assert.equal(f.render().localAiStartedAt, 10_000);
+  assert.equal(f.render().localAiError, '');
+  f.calls[0].resolve({ fallback: true, suggestions: [], error: 'Local model generation timed out.' });
+  assert.equal(await run, false);
+  assert.equal(f.render().localAiStartedAt, null);
+  assert.equal(f.render().localAiError, 'Local model generation timed out.');
+  assert.deepEqual(f.writes, []);
+
+  now.mock.mockImplementation(() => 80_000);
+  const retry = f.render().aiReply(target);
+  assert.equal(f.render().localAiStartedAt, 80_000);
+  assert.equal(f.render().localAiError, '');
+  f.calls[1].resolve(success);
+  assert.equal(await retry, true);
+  assert.equal(f.render().localAiStartedAt, null);
+  f.unmount();
+});
+
 test('switching accounts invalidates the old request without clearing a new request or its loading state', async () => {
   const f = fixture(), old = f.render().aiReply(target);
   f.opts.accountId = 'b'; f.state.selectedThreadAccount = { accountId: 'b' };

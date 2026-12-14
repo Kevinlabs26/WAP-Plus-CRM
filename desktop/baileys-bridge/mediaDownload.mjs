@@ -1,6 +1,41 @@
-import { downloadMediaMessage, extractMessageContent, getContentType } from "baileys";
+import { createDecipheriv, createHmac, timingSafeEqual } from "node:crypto";
+import { Readable } from "node:stream";
+import { extractMessageContent, getContentType, getMediaKeys } from "baileys";
 import { readBoundedStream } from "./httpUtil.mjs";
 import { downloadRemoteMedia, validateRemoteMediaUrl } from "./remoteMedia.mjs";
+
+const MEDIA_MAC_LENGTH = 10;
+const AES_BLOCK_SIZE = 16;
+
+async function decryptVerifiedMediaBuffer(encryptedBuffer, mediaKey, mediaType) {
+  if (
+    !mediaKey ||
+    encryptedBuffer.length < AES_BLOCK_SIZE + MEDIA_MAC_LENGTH ||
+    (encryptedBuffer.length - MEDIA_MAC_LENGTH) % AES_BLOCK_SIZE !== 0
+  ) {
+    throw Object.assign(new Error("Media file is truncated or malformed"), {
+      code: "ERR_MEDIA_DECRYPT_TRUNCATED",
+    });
+  }
+  const { cipherKey, iv, macKey } = await getMediaKeys(mediaKey, mediaType);
+  const splitAt = encryptedBuffer.length - MEDIA_MAC_LENGTH;
+  const ciphertext = encryptedBuffer.subarray(0, splitAt);
+  const receivedMac = encryptedBuffer.subarray(splitAt);
+  if (macKey) {
+    const expectedMac = createHmac("sha256", macKey)
+      .update(iv)
+      .update(ciphertext)
+      .digest()
+      .subarray(0, MEDIA_MAC_LENGTH);
+    if (!timingSafeEqual(expectedMac, receivedMac)) {
+      throw Object.assign(new Error("Media MAC mismatch"), {
+        code: "ERR_MEDIA_DECRYPT_MAC",
+      });
+    }
+  }
+  const decipher = createDecipheriv("aes-256-cbc", cipherKey, iv);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
 
 export async function downloadSafeMediaMessage(message, maxBytes) {
   const content = extractMessageContent(message.message);
@@ -17,13 +52,12 @@ export async function downloadSafeMediaMessage(message, maxBytes) {
   }
   const remote = path ? `https://${host}${path}` : media.url;
   const { buffer } = await downloadRemoteMedia(remote, maxBytes + 16_384, { Origin: "https://web.whatsapp.com" });
-  // The SDK only decrypts bounded in-memory ciphertext. It never fetches
-  // attacker-controlled URLs (including a newly reuploaded URL) itself.
-  return downloadMediaMessage({
-    ...message,
-    message: { [type]: { ...media, directPath: undefined, thumbnailDirectPath: undefined,
-      url: `data:application/octet-stream;base64,${buffer.toString("base64")}` } },
-  }, "stream", {});
+  const mediaType = !media.url && !media.directPath && media.thumbnailDirectPath
+    ? "thumbnail-link"
+    : type.replace("Message", "");
+  // Verify the 10-byte MAC and decrypt in memory without re-entering SDK network fetches.
+  const plaintext = await decryptVerifiedMediaBuffer(buffer, media.mediaKey, mediaType);
+  return Readable.from([plaintext]);
 }
 
 /**

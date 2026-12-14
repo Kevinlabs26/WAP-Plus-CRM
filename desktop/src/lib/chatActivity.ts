@@ -1,14 +1,32 @@
 import type { ChatPreview, Contact, Message } from "@/types/crm";
-import { isConversationOutgoing } from "./leadInbox.ts";
+import { earliestConversationMessage, isConversationOutgoing } from "./leadInbox.ts";
 
 export function latestSuccessfulOutgoing(current: ChatPreview["lastSuccessfulOutgoing"], message: Pick<Message,"direction"|"mediaType"|"deliveryStatus"|"deliveryUncertain"|"sentAt"|"accountId"|"deviceId">) {
   if(!isConversationOutgoing(message)||message.deliveryStatus==="local"||message.deliveryUncertain||!Number.isFinite(Date.parse(message.sentAt)))return current;
   return Date.parse(message.sentAt)>(Date.parse(current?.at||"")||0)?{at:message.sentAt,accountId:message.accountId||message.deviceId||undefined}:current;
 }
 
-export function isConversationMessage(message: Pick<Message, "direction" | "mediaType" | "systemKind" | "deliveryStatus">) {
-  return !message.systemKind && message.mediaType !== "system" &&
+export function isConversationMessage(message: Pick<Message, "direction" | "mediaType" | "systemKind" | "deliveryStatus" | "deliveryUncertain">) {
+  const batchSend = (message.systemKind === "broadcast_campaign" || message.systemKind === "scheduled_plan") && message.direction === "out" &&
+    !message.deliveryUncertain &&
+    ["sent", "server", "delivered", "read", "played"].includes(message.deliveryStatus || "");
+  return (!message.systemKind || batchSend) && message.mediaType !== "system" &&
     (message.direction === "in" || isConversationOutgoing(message));
+}
+
+export function withOutgoingChatHistory(chat: ChatPreview, message: Message): ChatPreview {
+  if (!isConversationOutgoing(message) || message.deliveryUncertain) return chat;
+  const lastSuccessfulOutgoing = latestSuccessfulOutgoing(chat.lastSuccessfulOutgoing, message);
+  // A folder plan can send through another account while keeping the original chat ID.
+  const owner = chat.accountId || chat.phoneId;
+  const sender = message.accountId || message.deviceId;
+  if (owner && sender && owner !== sender) {
+    return lastSuccessfulOutgoing === chat.lastSuccessfulOutgoing ? chat : { ...chat, lastSuccessfulOutgoing };
+  }
+  const firstConversationMessage = earliestConversationMessage(chat.firstConversationMessage, message);
+  if (chat.hasOutgoingHistory && chat.hasMessageHistory &&
+      firstConversationMessage === chat.firstConversationMessage && lastSuccessfulOutgoing === chat.lastSuccessfulOutgoing) return chat;
+  return { ...chat, hasOutgoingHistory: true, hasMessageHistory: true, firstConversationMessage, lastSuccessfulOutgoing };
 }
 
 /** SQLite 在启动时核对完整历史；旧备份尚无此字段时保留预览兼容。 */

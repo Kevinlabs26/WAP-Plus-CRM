@@ -346,15 +346,16 @@ for (const provider of ["custom", "gemini", "ollama"]) {
       assert.match(system, /Me messages/);
       assert.match(system, /Do not recap/);
       assert.match(system, /Do not invent facts/);
-      assert.match(system, /Use the customer's language/);
+      assert.match(system, provider === "ollama" ? /Use the other person's language/ : /Use the customer's language/);
       assert.match(system, /Do not assume a customer-service role/);
       assert.match(system, /do not by themselves mean the conversation has ended/);
       assert.match(system, /When the user's profile calls for proactive conversation/);
       assert.match(system, /respect an explicit wish to stop/);
       assert.doesNotMatch(system, /upsell|advance the deal/);
       assert.match(system, new RegExp(`exactly ${replyCount} object`));
-      assert.ok(user.includes(`Me: ${JSON.stringify("Salut, ça marche !")}`));
-      assert.ok(user.includes(`Customer: ${JSON.stringify("Je t'ai envoyé le document.")}`));
+      assert.ok(user.includes(`${JSON.stringify("Me")}: ${JSON.stringify("Salut, ça marche !")}`));
+      const incomingSpeaker = provider === "ollama" ? "Other person" : "Customer";
+      assert.ok(user.includes(`${JSON.stringify(incomingSpeaker)}: ${JSON.stringify("Je t'ai envoyé le document.")}`));
       if (auto) assert.match(system, /DIRECTLY to the other person as an AI assistant/);
       else if(!single)assert.match(system, /not three paraphrases/);
       if(single){assert.doesNotMatch(system,/DIRECTLY to the other person/);assert.equal(provider==='gemini'?request.generationConfig.maxOutputTokens:provider==='ollama'?request.options.num_predict:request.max_tokens,512);}

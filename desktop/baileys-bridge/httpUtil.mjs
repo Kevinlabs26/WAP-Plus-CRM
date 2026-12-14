@@ -1,3 +1,5 @@
+import { timingSafeEqual } from "node:crypto";
+
 /** Only the local desktop UI and development UI may use this API. */
 const ALLOWED_ORIGINS = new Set([
   "http://localhost:3000", "http://127.0.0.1:3000",
@@ -60,4 +62,19 @@ export async function readBoundedStream(stream, maxBytes) {
     chunks.push(Buffer.from(chunk));
   }
   return Buffer.concat(chunks);
+}
+
+/**
+ * Compare two bearer/header tokens in constant time after validating UTF-8 byte lengths.
+ */
+export function isValidWapToken(providedToken, expectedToken) {
+  if (typeof providedToken !== "string" || typeof expectedToken !== "string" || !expectedToken) {
+    return false;
+  }
+  const providedBuffer = Buffer.from(providedToken, "utf8");
+  const expectedBuffer = Buffer.from(expectedToken, "utf8");
+  if (providedBuffer.length !== expectedBuffer.length) {
+    return false;
+  }
+  return timingSafeEqual(providedBuffer, expectedBuffer);
 }

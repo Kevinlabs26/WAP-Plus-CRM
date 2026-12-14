@@ -1,4 +1,4 @@
-import { baileysSend, baileysStatus } from "@/lib/baileys";
+import { baileysSend, baileysSendImage, baileysStatus } from "@/lib/baileys";
 import { resolveSendTarget } from "@/lib/utils";
 import { translateCurrent } from "@/i18n";
 import type { MessageChannel } from "./types";
@@ -54,7 +54,7 @@ export const baileysChannel: MessageChannel = {
         channelAddress: rawTo,
         jid: rawTo,
       }) || rawTo;
-    if (!target || !input.text?.trim()) {
+    if (!target || (!input.text?.trim() && !input.imageDataUrl)) {
       return {
         ok: false,
         delivered: false,
@@ -72,7 +72,9 @@ export const baileysChannel: MessageChannel = {
         return notConnectedResult();
       }
       sendStarted = true;
-      const raw = await baileysSend(target, input.text, {
+      const raw = input.imageDataUrl
+        ? await baileysSendImage(target, input.imageDataUrl, input.text, { accountId, quoted: input.quoted })
+        : await baileysSend(target, input.text, {
         quoted: input.quoted,
         accountId,
         mentionedJid: input.mentionedJid,
@@ -90,7 +92,7 @@ export const baileysChannel: MessageChannel = {
       }
       return {
         ok: true,
-        delivered: true,
+        delivered: false,
         channel: "baileys",
         status: "sent",
         message: "已通过 WhatsApp 发送",
@@ -99,6 +101,9 @@ export const baileysChannel: MessageChannel = {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       const lower = `${error instanceof Error ? error.name : ""} ${msg}`.toLowerCase();
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "wa_send_rejected") {
+        return {ok:false, delivered:false, channel:"baileys", status:"failed", message:msg, error:"wa_send_rejected", raw:error};
+      }
       if (typeof error === "object" && error !== null && "deliveryUncertain" in error
         && error.deliveryUncertain === true) {
         return {
@@ -108,6 +113,7 @@ export const baileysChannel: MessageChannel = {
           status: "failed",
           message: `发送结果未知，请先在 WhatsApp 核对后再手动重试（${msg}）`,
           error: "baileys_delivery_unknown",
+          raw: error,
         };
       }
       if (

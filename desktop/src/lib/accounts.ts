@@ -104,7 +104,7 @@ export function ensureAccounts(list: unknown): WaAccount[] {
  */
 export function pruneGhostDefaultAccounts(
   accounts: WaAccount[],
-  opts?: { preferKeepId?: string }
+  opts?: { preferKeepId?: string; folders?: readonly FolderLike[] }
 ): WaAccount[] {
   if (accounts.length <= 1) {
     return accounts.map((a) =>
@@ -114,6 +114,9 @@ export function pruneGhostDefaultAccounts(
     );
   }
   const prefer = opts?.preferKeepId;
+  const folderOwners = new Set(
+    opts?.folders?.flatMap((folder) => folder?.scope?.type === "account" ? [folder.scope.accountId] : [])
+  );
   const hasReal = accounts.some(
     (a) =>
       a.id !== DEFAULT_ACCOUNT_ID &&
@@ -124,19 +127,16 @@ export function pruneGhostDefaultAccounts(
   if (!hasReal && !prefer) return accounts;
 
   return accounts.filter((a) => {
-    if (prefer && a.id === prefer) return true;
+    if (a.id === prefer || folderOwners.has(a.id)) return true;
     const ghostDefault =
       a.id === DEFAULT_ACCOUNT_ID ||
       isGhostPlaceholderLabel(a.label, a.userName);
     const empty =
-      a.status !== "connected" && !(a.userName && a.userName.trim());
-    // 丢掉：默认 id 且空、或文案是主账号且空
-    if (ghostDefault && empty) {
-      // 若 prefer 就是它则保留
-      if (prefer === a.id) return true;
-      return false;
-    }
-    return true;
+      a.status !== "connected" &&
+      !(a.userName && a.userName.trim()) &&
+      !(a.phoneE164 && a.phoneE164.trim()) &&
+      !(a.historyPhoneE164 && a.historyPhoneE164.trim());
+    return !(ghostDefault && empty);
   });
 }
 
@@ -225,8 +225,8 @@ type FolderLike = {
  * - 绝不强制 active/view 跳回直播槽（否则无法添加/选中新号）
  */
 export function healSingleSessionOwnership<
-  C extends { accountId?: string },
-  H extends { accountId?: string },
+  C extends { id?: string; accountId?: string },
+  H extends { id: string; contactId?: string; accountId?: string; phoneId?: string; historyRemapBlocked?: boolean },
   F extends FolderLike,
 >(opts: {
   contacts: C[];
@@ -238,6 +238,7 @@ export function healSingleSessionOwnership<
 }): {
   contacts: C[];
   chats: H[];
+  chatAccountReplacements: { chatId: string; fromAccountId: string; toAccountId: string }[];
   folders: F[];
   accounts: WaAccount[];
   liveAccountId: string;
@@ -248,6 +249,7 @@ export function healSingleSessionOwnership<
   let accounts = ensureAccounts(opts.accounts);
   let liveId = (opts.liveAccountId || "").trim();
   let changed = false;
+  const chatAccountReplacements: { chatId: string; fromAccountId: string; toAccountId: string }[] = [];
 
   // 允许空列表（新装 / 用户删光）——不要偷偷塞回「WhatsApp」占位槽
   if (accounts.length && liveId && !accounts.some((a) => a.id === liveId)) {
@@ -285,7 +287,9 @@ export function healSingleSessionOwnership<
     return { next: id, move: false };
   };
 
+  const protectedContactIds = new Set(opts.chats.filter(chat => chat.historyRemapBlocked).map(chat => chat.contactId));
   const contacts = opts.contacts.map((c) => {
+    if (c.id && protectedContactIds.has(c.id)) return c;
     const { next, move } = migrateOwner(c.accountId);
     if (!move) return c;
     changed = true;
@@ -293,33 +297,41 @@ export function healSingleSessionOwnership<
   });
 
   const chats = opts.chats.map((c) => {
-    const { next, move } = migrateOwner(c.accountId);
+    if (c.historyRemapBlocked) return c;
+    const fromAccountId = (c.accountId || c.phoneId || "").trim();
+    const { next, move } = migrateOwner(fromAccountId);
     if (!move) return c;
     changed = true;
+    chatAccountReplacements.push({ chatId: c.id, fromAccountId, toAccountId: next });
     return { ...c, accountId: next };
   });
 
   const folders = opts.folders.map((f) => {
     if (f.scope?.type === "all") return f;
-    const aid = f.scope?.type === "account" ? f.scope.accountId : "";
-    const { next, move } = migrateOwner(aid || undefined);
+    const aid = f.scope?.type === "account" ? f.scope.accountId.trim() : "";
     if (!aid) {
+      if (!accounts.length || !liveId) return f;
       changed = true;
       return {
         ...f,
         scope: { type: "account" as const, accountId: liveId },
       };
     }
-    if (!move) return f;
-    changed = true;
-    return {
-      ...f,
-      scope: { type: "account" as const, accountId: next },
-    };
+    if (knownIds.has(aid)) return f;
+    // Only migrate legacy wa-default folders when a single real account replaced wa-default.
+    // Never adopt folders owned by deleted accounts or ambiguous multi-account orphans into liveId.
+    if (aid === DEFAULT_ACCOUNT_ID && accounts.length === 1 && liveId) {
+      changed = true;
+      return {
+        ...f,
+        scope: { type: "account" as const, accountId: liveId },
+      };
+    }
+    return f;
   });
 
   const before = accounts.length;
-  accounts = pruneGhostDefaultAccounts(accounts, { preferKeepId: liveId });
+  accounts = pruneGhostDefaultAccounts(accounts, { preferKeepId: liveId, folders });
   if (!accounts.some((a) => a.id === liveId)) {
     const keep = opts.accounts.find((a) => a.id === liveId);
     if (keep) {
@@ -361,6 +373,7 @@ export function healSingleSessionOwnership<
   return {
     contacts,
     chats,
+    chatAccountReplacements,
     folders,
     accounts,
     liveAccountId: liveId,
@@ -368,4 +381,21 @@ export function healSingleSessionOwnership<
     viewAccountId: activeAccountId,
     changed,
   };
+}
+
+export function applyChatAccountReplacements<
+  M extends { chatId: string; accountId?: string | null; deviceId?: string | null },
+>(
+  messages: M[],
+  replacements: readonly { chatId: string; fromAccountId: string; toAccountId: string }[],
+): M[] {
+  if (!replacements.length) return messages;
+  const byChat = new Map(replacements.map((replacement) => [replacement.chatId, replacement]));
+  return messages.map((message): M => {
+    const replacement = byChat.get(message.chatId);
+    const owner = message.accountId || message.deviceId || "";
+    return replacement && (!owner || owner === replacement.fromAccountId || owner === replacement.toAccountId)
+      ? ({ ...message, accountId: replacement.toAccountId } as M)
+      : message;
+  });
 }

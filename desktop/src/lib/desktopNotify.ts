@@ -139,6 +139,7 @@ export async function getNotifyPermission(): Promise<"granted" | "not-granted" |
 }
 
 export async function ensureNotifyPermission(): Promise<boolean> {
+  if (nativePermissionGranted) return true;
   const plugin = await loadPlugin();
   if (plugin) {
     try {
@@ -146,6 +147,7 @@ export async function ensureNotifyPermission(): Promise<boolean> {
       if (!granted) {
         granted = (await plugin.requestPermission()) === "granted";
       }
+      if (granted) nativePermissionGranted = true;
       return granted;
     } catch {
       return false;
@@ -169,6 +171,7 @@ export async function ensureNotifyPermission(): Promise<boolean> {
 }
 
 let permissionAsked = false;
+let nativePermissionGranted = false;
 
 export type DesktopNotifyOpts = {
   title: string;
@@ -190,11 +193,14 @@ async function sendNative(opts: DesktopNotifyOpts): Promise<boolean> {
   const plugin = await loadPlugin();
   if (!plugin) return false;
   try {
-    let granted = await plugin.isPermissionGranted();
-    if (!granted) {
-      granted = (await plugin.requestPermission()) === "granted";
+    if (!nativePermissionGranted) {
+      let granted = await plugin.isPermissionGranted();
+      if (!granted) {
+        granted = (await plugin.requestPermission()) === "granted";
+      }
+      if (!granted) return false;
+      nativePermissionGranted = true;
     }
-    if (!granted) return false;
 
     // Windows 使用自适应模板；其它桌面系统继续走 Tauri 插件。
     if (await sendWindowsBranded(opts)) return true;

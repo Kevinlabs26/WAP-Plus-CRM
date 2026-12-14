@@ -139,7 +139,7 @@ export async function sendFileMessage(
             ? recipient
             : `${recipient.replace(/\D/g, "")}@s.whatsapp.net`);
         deps.updateMessageDelivery(msgId, {
-          deliveryStatus: "sent",
+          deliveryStatus: "server",
           mediaUpload: undefined,
           waMessageId: waId,
           lastError: undefined,

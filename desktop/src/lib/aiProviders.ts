@@ -1,5 +1,6 @@
 import type { AppSettings } from "@/store/types";
-import { isRetiredAiEndpoint, isRetiredAiModel } from "./retiredAiServices.ts";
+import { aiModelEndpoint, isBlockedAiModel, isRetiredAiEndpoint } from "./retiredAiServices.ts";
+import { GROQ_DEFAULT_MODEL, GROQ_URL, groqKeys, requestGroqChat } from "./groq.ts";
 
 export type OpenAiCompatibleProvider =
   | "openai"
@@ -19,6 +20,10 @@ export function chatCompletionOptions(provider:string,model:string,temperature:n
   const reasoning=/^(?:gpt-(?:[5-9]|\d{2,})(?:[.-]|$)|o\d+(?:-|$))/i.test(model);
   // Luna supports none: keep the small chat budget available for the visible reply.
   const fast=openai&&/^gpt-5\.6-luna(?:-|$)/i.test(model);
+  if (provider === "groq" && /^openai\/gpt-oss-(?:20b|120b)$/.test(model)) {
+    return { temperature, reasoning_effort: "low", include_reasoning: false,
+      ...(maxTokens === undefined ? {} : { max_completion_tokens: maxTokens + 512 }) };
+  }
   return {
     ...(!openai||!reasoning||fast?{temperature}:{}),
     ...(fast?{reasoning_effort:"none" as const}:{}),
@@ -29,7 +34,7 @@ export function chatCompletionOptions(provider:string,model:string,temperature:n
 export function getOpenAiCompatibleConfig(
   settings: Partial<AppSettings>
 ): OpenAiCompatibleConfig | null {
-  if (isRetiredAiModel(settings.aiProvider === "custom" ? settings.customAiModel : settings.aiModel)) return null;
+  if (isBlockedAiModel(settings.aiProvider === "custom" ? settings.customAiModel : settings.aiModel, aiModelEndpoint(settings))) return null;
   switch (settings.aiProvider) {
     case "openai":
       return {
@@ -40,9 +45,9 @@ export function getOpenAiCompatibleConfig(
       };
     case "groq":
       return {
-        baseUrl: "https://api.groq.com/openai/v1",
-        apiKey: settings.groqKey || "",
-        model: (settings.aiModel || "").trim() || "llama-3.3-70b-versatile",
+        baseUrl: GROQ_URL,
+        apiKey: groqKeys(settings.groqKey)[0] || "",
+        model: (settings.aiModel || "").trim() || GROQ_DEFAULT_MODEL,
         label: "Groq",
       };
     case "openrouter":
@@ -65,10 +70,25 @@ export function getOpenAiCompatibleConfig(
   }
 }
 
+export function withCompatibleChat<T>(
+  settings: AppSettings,
+  config: OpenAiCompatibleConfig,
+  send: (config: OpenAiCompatibleConfig, signal?: AbortSignal) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (settings.aiProvider !== "groq") return send(config, signal);
+  return requestGroqChat(settings.groqKey, settings.aiModel || "", (apiKey, model, deadline) =>
+    send({ ...config, apiKey, model }, deadline), signal);
+}
+
+export function geminiCredentials(settings: AppSettings) {
+  return settings.aiProvider === "vertex" ? { vertexCredential: settings.vertexCredential || "" } : { apiKey: settings.geminiKey };
+}
+
 export function hasAiCredentials(settings: AppSettings): boolean {
   if(settings.aiProvider==="muse")return true; // The native adapter checks the browser session on every request.
-  if (isRetiredAiModel(settings.aiProvider === "custom" ? settings.customAiModel : settings.aiModel)) return false;
-  if(settings.aiProvider==="vertex")return !!settings.vertexCredentialId&&!!settings.vertexProjectId&&!!settings.vertexLocation&&!!settings.aiModel?.trim();
+  if (isBlockedAiModel(settings.aiProvider === "custom" ? settings.customAiModel : settings.aiModel, aiModelEndpoint(settings))) return false;
+  if (settings.aiProvider === "vertex") return !!settings.vertexCredential?.trim();
   if (settings.aiProvider === "gemini") return !!settings.geminiKey?.trim();
   if (settings.aiProvider === "ollama") return !!settings.ollamaUrl?.trim() && !isRetiredAiEndpoint(settings.ollamaUrl);
   const config = getOpenAiCompatibleConfig(settings);

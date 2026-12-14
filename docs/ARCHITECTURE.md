@@ -65,7 +65,7 @@ BridgeCRM/
 
 ### 真机 Bridge
 1. Android 上报设备状态与新 WhatsApp 通知
-2. Desktop 写入 SQLite（Drizzle）
+2. Desktop 写入本地 SQLCipher 加密 SQLite（Rust `rusqlite`）
 3. 用户在 CRM 点联系人 → 查绑定手机 → 发 `wa.open_chat`
 4. AI 模块读 Messages + Contact 生成建议 → 用户确认后 `wa.type_text` + `wa.send`
 5. 回写 Messages / FollowUps / AIHistory
@@ -74,7 +74,7 @@ BridgeCRM/
 - Accessibility 仅在用户明确授权后启用
 - Windows 桌面版 API Key 使用当前用户绑定的 DPAPI 加密，保存到 `secrets.dpapi`；SQLite、IndexedDB 快照和数据导出均不写入明文 Key
 - ADB / Bridge 端口仅本机，不开放公网（默认）
-- CRM 消息库和 Baileys 会话凭证留在当前用户的应用数据目录，不进 Git；当前依赖 Windows 用户目录权限，尚未做内容级静态加密
+- CRM 消息库与持久同步缓存留在当前用户的应用数据目录，不进 Git；桌面版采用 SQLCipher 全库加密，密钥经当前系统用户凭据保护（Windows DPAPI / macOS Keychain），媒体缓存与手动明文 JSON 导出仍依赖系统用户目录权限保护
 - 多租户 / 云同步留给 Business 版
 
 ## 5. MVP 范围边界
@@ -98,7 +98,7 @@ components/               纯 UI + 与 UI 内聚的逻辑
 channels/                 发送通道抽象（baileys / android_bridge / rateLimit / sendGate）
 store/                    zustand slices + 纯 ingest/reconcile 逻辑
 lib/                      纯函数库（无组件、无 store 运行时依赖）
-db/                       drizzle schema（持久化契约）
+db/                       （规划占位；实际持久化由 Rust `src-tauri/src/db.rs` + SQLCipher 承担）
 types/                    共享类型（account / broadcast / crm）
 ```
 

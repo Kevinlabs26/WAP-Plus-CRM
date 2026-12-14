@@ -163,7 +163,8 @@ test("opening, focus and visibility history refreshes cannot move an outgoing me
         assert.deepEqual(globalThis.historyState.messagesByChatId.chat.map(m => m.id), ["out", "reply"]);
       }
       const state = globalThis.historyState;
-      const acked = applyMessagesAck(state.messages, [{ id: "wa-out", ack: "read" }], undefined, "wa-a");
+      const withRecipient = state.messages.map(m => m.id === "out" ? { ...m, phoneE164: "+12025550101" } : m);
+      const acked = applyMessagesAck(withRecipient, [{ id: "wa-out", ack: "read", fromMe: true, remoteJid: "12025550101@s.whatsapp.net" }], "wa-a");
       const index = updateMessageIndex(acked, state.messagesByChatId);
       assert.deepEqual(index.chat.map(m => m.id), ["out", "reply"]);
       assert.equal(index.chat[0].sentAt, outgoing.sentAt);

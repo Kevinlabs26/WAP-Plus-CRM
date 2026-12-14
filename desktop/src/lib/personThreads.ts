@@ -56,7 +56,7 @@ export function resolvePersonKeyForContact(
 export function findSiblingContacts(
   contacts: Contact[],
   seed: Contact | null | undefined,
-  opts?: { includeGroups?: boolean }
+  opts?: { includeGroups?: boolean; keepSameAccountContacts?: boolean }
 ): Contact[] {
   if (!seed) return [];
   if (seed.isGroup && !opts?.includeGroups) return [seed];
@@ -79,6 +79,7 @@ export function findSiblingContacts(
     return false;
   });
 
+  if (opts?.keepSameAccountContacts) return list;
   // 按账号去重：同一 account 保留最近活跃的一条联系人
   const byAcc = new Map<string, Contact>();
   for (const c of list) {
@@ -99,29 +100,6 @@ export function findSiblingContacts(
   return [...byAcc.values()];
 }
 
-function lastMessageInThread(
-  messages: Message[],
-  contactId: string,
-  chatId: string | undefined,
-  accountId?: string
-): Message | undefined {
-  let best: Message | undefined;
-  for (const m of messages) {
-    // 系统事件 / 群变更广播不算「真实往来」
-    if (!isConversationMessage(m)) continue;
-    const hit =
-      (chatId && m.chatId === chatId) ||
-      m.contactId === contactId ||
-      m.chatId === `bridge-chat-${contactId}`;
-    if (!hit) continue;
-    // 同联系人跨号：消息必须归属当前账号，否则会把 A 号的消息算成 B 号的往来
-    const owner = m.accountId || m.deviceId;
-    if (accountId && owner && owner !== accountId) continue;
-    if (!best || m.sentAt >= best.sentAt) best = m;
-  }
-  return best;
-}
-
 /**
  * 构建多号线程行（供 Tab / 时间线共用）
  */
@@ -134,92 +112,68 @@ export function buildPersonThreadRows(opts: {
   selectedChatId?: string | null;
   focusAccountId?: string | null;
 }): PersonThreadRow[] {
-  const siblings = findSiblingContacts(opts.contacts, opts.seed);
-  if (siblings.length <= 1) {
-    // 单号也返回 0 或 1：UI 用 length>1 决定是否展示多号条
-    if (siblings.length === 1) {
-      const c = siblings[0];
-      const owner = c.accountId || c.boundPhoneId || "";
-      const contactChats = opts.chats.filter((chat) => chat.contactId === c.id);
-      const candidates = contactChats.length ? contactChats : [undefined];
-      const rows = candidates.map((chat): PersonThreadRow => {
-        const accountId = chat?.accountId || chat?.phoneId || owner;
-        const chatId = chat?.id || `bridge-chat-${c.id}`;
-        const last = lastMessageInThread(
-          opts.messages,
-          c.id,
-          chat?.id,
-          accountId
-        );
-        const hasActivity = Boolean(last) || chatHasMessageHistory(chat);
-        return {
-          contactId: c.id,
-          chatId,
-          accountId,
-          lastAt: last?.sentAt || chat?.updatedAt || c.lastMessageAt || "",
-          lastMessage: last?.body || chat?.lastMessage || "",
-          lastDirection: last?.direction,
-          unread: chat?.unread || 0,
-          active: opts.focusAccountId
-            ? accountId === opts.focusAccountId
-            : chat?.id === opts.selectedChatId,
-          hasActivity,
-        };
-      });
-      const seen = new Set<string>();
-      const deduped = rows.filter((row) => {
-        if (!row.accountId || seen.has(row.accountId)) return false;
-        seen.add(row.accountId);
-        return true;
-      });
-      return (deduped.length > 1
-        ? deduped.filter((row) => row.hasActivity)
-        : deduped
-      ).sort((a, b) => (b.lastAt || "").localeCompare(a.lastAt || ""));
+  const siblings = findSiblingContacts(opts.contacts, opts.seed, { keepSameAccountContacts: true });
+  const chatsByContact = new Map<string, ChatPreview[]>();
+  const siblingIds = new Set(siblings.map((contact) => contact.id));
+  for (const chat of opts.chats) {
+    if (!siblingIds.has(chat.contactId)) continue;
+    const chats = chatsByContact.get(chat.contactId);
+    if (chats) chats.push(chat);
+    else chatsByContact.set(chat.contactId, [chat]);
+  }
+
+  const messagesByChat = new Map<string, Map<string, Message>>();
+  for (const message of opts.messages) {
+    if (!isConversationMessage(message)) continue;
+    const owner = message.accountId || message.deviceId || "";
+    let byOwner = messagesByChat.get(message.chatId);
+    if (!byOwner) messagesByChat.set(message.chatId, byOwner = new Map());
+    const previous = byOwner.get(owner);
+    if (!previous || message.sentAt >= previous.sentAt) byOwner.set(owner, message);
+  }
+
+  const byAccount = new Map<string, PersonThreadRow>();
+  const addRow = (row: PersonThreadRow) => {
+    const previous = byAccount.get(row.accountId);
+    if (!previous || (row.hasActivity && !previous.hasActivity) ||
+        (row.hasActivity === previous.hasActivity && row.lastAt > previous.lastAt)) {
+      byAccount.set(row.accountId, row);
     }
-    return [];
+  };
+  for (const contact of siblings) {
+    const owner = contact.accountId || contact.boundPhoneId || "";
+    for (const chat of chatsByContact.get(contact.id) || [undefined]) {
+      const accountId = chat?.accountId || chat?.phoneId || owner;
+      const chatId = chat?.id || `bridge-chat-${contact.id}`;
+      const byOwner = messagesByChat.get(chatId);
+      const sent = chat?.lastSuccessfulOutgoing;
+      const ownHistory = chat?.hasMessageHistory ?? ((!sent?.accountId || sent.accountId === accountId) && chatHasMessageHistory(chat));
+      for (const sender of new Set([accountId, sent?.accountId, ...(byOwner?.keys() || [])])) {
+        if (!sender) continue;
+        const ownChat = sender === accountId;
+        const last = byOwner?.get(sender) || (ownChat ? byOwner?.get("") : undefined);
+        const successfulAt = sent?.accountId === sender ? sent?.at : undefined;
+        if (!ownChat && !last && !successfulAt) continue;
+        addRow({
+          contactId: contact.id,
+          chatId,
+          accountId: sender,
+          lastAt: last?.sentAt || successfulAt || chat?.updatedAt || contact.lastMessageAt || "",
+          lastMessage: (last?.body || (ownChat ? chat?.lastMessage : "") || "").slice(0, 200),
+          lastDirection: last?.direction || (successfulAt ? "out" : undefined),
+          unread: ownChat ? chat?.unread || 0 : 0,
+          active: opts.focusAccountId ? sender === opts.focusAccountId
+            : opts.selectedChatId ? chatId === opts.selectedChatId : contact.id === opts.selectedContactId,
+          hasActivity: Boolean(last || successfulAt) || (ownChat && ownHistory),
+        });
+      }
+    }
   }
 
-  const rows: PersonThreadRow[] = [];
-  for (const c of siblings) {
-    const owner = c.accountId || c.boundPhoneId || "";
-    if (!owner) continue;
-    const chat =
-      opts.chats.find(
-        (ch) =>
-          ch.contactId === c.id &&
-          (ch.accountId || ch.phoneId || owner) === owner
-      ) || opts.chats.find((ch) => ch.contactId === c.id);
-    const chatId = chat?.id || `bridge-chat-${c.id}`;
-    const last = lastMessageInThread(opts.messages, c.id, chat?.id, owner);
-    const hasActivity = Boolean(last) || chatHasMessageHistory(chat);
-    const active = opts.focusAccountId
-      ? owner === opts.focusAccountId
-      : c.id === opts.selectedContactId || chat?.id === opts.selectedChatId;
-    rows.push({
-      contactId: c.id,
-      chatId,
-      accountId: owner,
-      lastAt: last?.sentAt || chat?.updatedAt || c.lastMessageAt || "",
-      lastMessage: (last?.body || chat?.lastMessage || "").slice(0, 200),
-      lastDirection: last?.direction,
-      unread: chat?.unread || 0,
-      active,
-      hasActivity,
-    });
-  }
-
-  // account 去重
-  const seen = new Set<string>();
-  const deduped = rows.filter((r) => {
-    if (!r.accountId || seen.has(r.accountId)) return false;
-    seen.add(r.accountId);
-    return true;
-  });
-
-  return deduped
-    .filter((row) => row.hasActivity)
-    .sort((a, b) => (b.lastAt || "").localeCompare(a.lastAt || ""));
+  const rows = [...byAccount.values()];
+  return rows
+    .filter((row) => row.hasActivity || (siblings.length === 1 && rows.length === 1))
+    .sort((a, b) => b.lastAt.localeCompare(a.lastAt));
 }
 
 /**

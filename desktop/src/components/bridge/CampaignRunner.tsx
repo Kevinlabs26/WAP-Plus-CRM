@@ -12,20 +12,29 @@ import { readMediaCache } from "@/lib/mediaCache";
 import { sendImageMessage } from "../chat/sendImageMessage";
 import { sendFileMessage } from "../chat/sendFileMessage";
 import { openAndroidMediaShare as openAndroidMediaShareAction } from "../chat/openAndroidMediaShare";
-import { isWaAccountConnected } from "@/lib/accountConnection";
-import { dataUrlToBlob } from "@/lib/mediaBlob";
+import { canBatchSendWithAccount, isWaAccountConnected } from "@/lib/accountConnection";
+import { decodeBroadcastMediaBlob } from "@/lib/broadcastMediaDecode";
+import { indexTrackedMessages } from "@/lib/messageLookupIndex";
 import { isDeliveryUncertain } from "@/store/outgoingRetry";
 import { gatedMediaSend, MediaGateBlockedError } from "@/channels/mediaGate";
 import { baileysSendVoice } from "@/lib/baileys";
-import { nextBatchTask } from "@/lib/scheduledPlans";
-import { broadcastItemMedia } from "@/lib/broadcastCampaign";
+import { broadcastCoolingAccounts, nextBatchTask, recipientKey } from "@/lib/scheduledPlans";
+import { firstContactHistory } from "@/lib/aiOutreachAllocation";
+import { isAppLockActive } from "@/lib/appLockRuntime";
+import { broadcastItemMedia, campaignHasMedia, confirmedBroadcastMessage } from "@/lib/broadcastCampaign";
 import { translateCurrent } from "@/i18n";
+import { alternateSendAccounts } from "@/lib/alternateSendAccounts";
+import { globalSendReadyAt } from "@/channels/rateLimit";
+import { findAccountPrivateChat } from "@/store/chatDuplicateMerge";
+import { isComposerTypingBusy, isVoiceRecordingActive } from "@/lib/composerActivity";
 
 type CampaignSendResult = {
   ok: boolean;
   status?: string;
   message?: string;
   error?: string;
+  deliveryUncertain?: boolean;
+  deviceId?: string;
   retryAfterMs?: number;
   raw?: unknown;
 };
@@ -60,7 +69,12 @@ async function sendBroadcastMedia(opts: {
   if (!dataUrl) return { ok: false, message: "媒体缓存已失效，请重建战役" };
   let file: File;
   try {
-    const blob = dataUrlToBlob(dataUrl, picked.mime, 14 * 1024 * 1024);
+    const blob = decodeBroadcastMediaBlob(
+      picked.id,
+      dataUrl,
+      picked.mime,
+      14 * 1024 * 1024
+    );
     file = new File([blob], picked.fileName || "broadcast-media", {
       type: picked.mime || "application/octet-stream",
     });
@@ -75,7 +89,7 @@ async function sendBroadcastMedia(opts: {
     sending: false,
     stickToBottom: () => {},
     resolveRecipient: () => ({
-      contact: { id: item.contactId },
+      contact: { id: state.chats.find(chat => chat.id === chatId)?.contactId || item.contactId },
       recipient: item.phoneE164,
     }),
     // 广播逐条不弹 toast（进度面板可见），失败靠 item.error 记录
@@ -97,8 +111,9 @@ async function sendBroadcastMedia(opts: {
     enqueueOutgoingMessage: (input: Parameters<AppState["enqueueOutgoingMessage"]>[0]) => {
       const latest=useAppStore.getState();
       const previousId=latest.broadcastCampaigns.find(c=>c.id===campaign.id)?.items.find(i=>i.id===item.id)?.messageId;
+      if (previousId && confirmedBroadcastMessage(campaign,{...item,messageId:previousId},latest.messages.find(m=>m.id===previousId))) return null;
       if(previousId&&latest.messages.some(m=>m.id===previousId&&m.systemKind==="broadcast_campaign"&&!isDeliveryUncertain(m)&&!["sent","server","delivered","read","played"].includes(m.deliveryStatus||""))){
-        latest.updateMessageDelivery(previousId,{deliveryStatus:"pending",lastError:undefined,deliveryUncertain:false});return previousId;
+        latest.updateMessageDelivery(previousId,{deliveryStatus:"pending",lastError:undefined,deliveryUncertain:false,waSendRejected:undefined,waMessageId:undefined,waKey:undefined});return previousId;
       }
       const id = state.enqueueOutgoingMessage({ ...input, systemKind: "broadcast_campaign" });
       if (id) state.patchBroadcastItem(campaign.id, item.id, { messageId: id });
@@ -141,7 +156,8 @@ async function sendBroadcastMedia(opts: {
       const raw = await gatedMediaSend({ phoneE164: item.phoneE164, accountId },
         () => baileysSendVoice(item.phoneE164, dataUrl, { mimetype: picked.mime, ptt: true, accountId }),
         opts.canSend, deps.requiredMinGapSec);
-      state.updateMessageDelivery(voiceMessageId, { deliveryStatus: "sent", waMessageId: raw?.id, lastError: undefined });
+      state.updateMessageDelivery(voiceMessageId, { deliveryStatus: "server", waMessageId: raw?.id, lastError: undefined,
+        ...(raw.id && raw.jid ? { waKey: { id: raw.id, remoteJid: raw.jid, fromMe: true } } : {}) });
       ok = true;
     } else {
       ok = picked.kind === "image"
@@ -159,8 +175,9 @@ async function sendBroadcastMedia(opts: {
     if (voiceMessageId) state.updateMessageDelivery(voiceMessageId, { deliveryStatus: "failed",
       lastError: error instanceof Error ? error.message : "语音发送失败",
       deliveryUncertain: !!error && typeof error === "object" && "deliveryUncertain" in error && error.deliveryUncertain === true });
-    return { ok: false, message: error instanceof Error ? error.message : "媒体发送异常",
+    return { ok: false, message: error instanceof Error ? error.message : "媒体发送异常", raw:error,
       error: error instanceof MediaGateBlockedError ? error.gateError
+        : error && typeof error === "object" && "code" in error && error.code === "wa_send_rejected" ? error.code
         : error && typeof error === "object" && "deliveryUncertain" in error && error.deliveryUncertain
           ? "baileys_delivery_unknown" : "send_failed",
       retryAfterMs: error instanceof MediaGateBlockedError ? error.retryAfterMs : undefined };
@@ -169,18 +186,55 @@ async function sendBroadcastMedia(opts: {
 
 const TICK_MS = 900;
 
+function androidCampaignReady(state: AppState, campaign: BroadcastCampaign) {
+  return state.settings.sendChannel === "android_bridge" && state.bridge.connected && state.bridge.deviceId === campaign.accountId;
+}
+
 export function CampaignRunner() {
   const lock = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
+    let typingYieldStartedAt = 0;
+    let receiptMessages: AppState["messages"] | undefined;
+    let receiptCampaigns: AppState["broadcastCampaigns"] | undefined;
 
     const tick = async () => {
-      if (cancelled || lock.current) return;
+      if (cancelled || lock.current || isAppLockActive()) return;
       lock.current = true;
       try {
-        const state = useAppStore.getState();
+        let state = useAppStore.getState();
         if (!state.hydrated || !state.uiReady) return;
+
+        if (receiptMessages !== state.messages || receiptCampaigns !== state.broadcastCampaigns) {
+          receiptMessages = state.messages;
+          receiptCampaigns = state.broadcastCampaigns;
+          const trackedMessageIds = new Set<string>();
+          for (const campaign of state.broadcastCampaigns) {
+            for (const item of campaign.items) {
+              if (item.messageId) trackedMessageIds.add(item.messageId);
+            }
+          }
+          const messages = trackedMessageIds.size
+            ? indexTrackedMessages(state.messages, trackedMessageIds)
+            : new Map();
+          for (const campaign of state.broadcastCampaigns) for (const item of campaign.items) {
+            if (!item.messageId) continue;
+            const message = messages.get(item.messageId);
+            if (item.status === "sent" && message?.waSendRejected && message.direction === "out" &&
+                message.accountId === (item.accountId || campaign.accountId)) {
+              state.patchBroadcastItem(campaign.id,item.id,{status:"failed",sentAt:undefined,errorCode:"wa_send_rejected",error:message.lastError,deliveryUncertain:false});
+              if (campaign.status === "running") state.pauseBroadcastCampaign(campaign.id);
+              continue;
+            }
+            if (item.status === "sent" || (item.deliveryUncertain || item.errorCode === "wa_send_rejected") &&
+                message?.deliveryStatus === "sent") continue;
+            const receipt = confirmedBroadcastMessage(campaign,item,message);
+            if (!receipt) continue;
+            state.patchBroadcastItem(campaign.id,item.id,{status:"sent",sentAt:receipt.sentAt,error:undefined,errorCode:undefined,retryAt:undefined,deliveryUncertain:false});
+          }
+          state = useAppStore.getState();
+        }
 
         const interrupted = state.broadcastCampaigns.flatMap(campaign =>
           campaign.items.filter(item => item.status === "sending").map(item => ({ campaign, item }))
@@ -192,7 +246,7 @@ export function CampaignRunner() {
               deliveryStatus: "failed", deliveryUncertain: true, retryCount: 5,
               nextAttemptAt: undefined, lastError: error,
             });
-            state.patchBroadcastItem(campaign.id, item.id, { status: "failed", error });
+            state.patchBroadcastItem(campaign.id, item.id, { status: "failed", deliveryUncertain: true, error });
             if (campaign.status === "running") state.pauseBroadcastCampaign(campaign.id);
           }
           await flushPersist(() => useAppStore.getState());
@@ -203,23 +257,66 @@ export function CampaignRunner() {
           (c) => c.status === "running"
         );
         if (!campaign) return;
-        if (nextBatchTask(state.settings.scheduledPlans || [],state.broadcastCampaigns) !== campaign.id) return;
+        const android = campaign.channelId === "android_bridge";
+        if (android && !androidCampaignReady(state, campaign)) {
+          state.pauseBroadcastCampaign(campaign.id);
+          state.pushToast(translateCurrent("broadcast.connectBridge"), "info");
+          return;
+        }
+        const accountReady = (id: string) => canBatchSendWithAccount(state,id);
+        if (nextBatchTask(state.settings.scheduledPlans || [],state.broadcastCampaigns,Date.now(),accountReady) !== campaign.id) return;
 
-        const item = campaign.items.find((i) => i.status === "pending");
-        if (!item) {
+        const pending = campaign.items.filter(item => item.status === "pending");
+        if (!pending.length) {
           state.completeBroadcastCampaignIfIdle(campaign.id);
           return;
         }
-        const accountId = item.accountId || campaign.accountId;
-
+        const accountFor = (item: BroadcastItem) => item.accountId || campaign.accountId;
+        const previous = campaign.items.reduce<BroadcastItem | undefined>((latest, item) =>
+          item.attemptedAt && (!latest?.attemptedAt || item.attemptedAt >= latest.attemptedAt) ? item : latest, undefined);
         const settings = state.settings;
+        const available = android ? pending : pending.filter(item => accountReady(accountFor(item)));
+        if (!available.length) {
+          state.pauseBroadcastCampaign(campaign.id);
+          state.pushToast(translateCurrent("broadcast.whatsappDisconnected"), "info");
+          return;
+        }
+        const now = Date.now();
+        const globalGap = Math.max(20, campaign.extraGapSec || 20, settings.globalMinGapSec || 0);
+        if (globalSendReadyAt(globalGap) > now) return;
+        const cooling = broadcastCoolingAccounts(campaign, now);
+        const ready = available.filter(item => !cooling.has(android ? campaign.accountId : accountFor(item)));
+        const item = android ? ready[0] : alternateSendAccounts(ready, accountFor, previous && accountFor(previous))[0];
+        if (!item) return;
+        const accountId = android ? campaign.accountId : item.accountId || campaign.accountId;
+        const routeChanged = () => {
+          if (android) return false;
+          const latest = useAppStore.getState();
+          const key = recipientKey("", item.phoneE164);
+          const { known, unknown } = firstContactHistory(latest);
+          const recipient = known.get(key);
+          return recipient?.accountId ? recipient.accountId !== accountId : known.has(key) || unknown.has(key);
+        };
+        const routingError = "此收件人的原联系账号已变化或无法确认，请重新核对后创建发送任务";
+        if (routeChanged()) {
+          if (item.messageId) state.updateMessageDelivery(item.messageId, {deliveryStatus:"failed", retryCount:5, nextAttemptAt:undefined, lastError:routingError});
+          state.patchBroadcastItem(campaign.id, item.id, {status:"failed", errorCode:"account_changed", error:routingError, retryAt:undefined});
+          return;
+        }
+
         if ((settings.sendPausedAccountIds || []).includes(accountId)) {
           state.pauseBroadcastCampaign(campaign.id);
           state.pushToast("群发已暂停：账号在监测中被暂停发送", "info");
           return;
         }
 
-        const channelId = normalizeChannelId(settings.sendChannel);
+        const channelId = campaign.channelId ?? "baileys";
+        const unsupportedMedia = android && campaignHasMedia(campaign);
+        if (normalizeChannelId(settings.sendChannel) !== channelId || unsupportedMedia) {
+          state.pauseBroadcastCampaign(campaign.id);
+          state.pushToast(translateCurrent(unsupportedMedia ? "broadcast.bridgeUnsupported" : "broadcast.connectWhatsApp"), "info");
+          return;
+        }
         if (
           channelId === "baileys" &&
           !isWaAccountConnected(
@@ -234,36 +331,76 @@ export function CampaignRunner() {
           return;
         }
 
+        // Yield briefly while the user is actively typing so persistence/decode does not stall keystrokes.
+        if (isComposerTypingBusy()) {
+          if (!typingYieldStartedAt) {
+            typingYieldStartedAt = Date.now();
+            return;
+          }
+          if (Date.now() - typingYieldStartedAt < 1500) {
+            return;
+          }
+        }
+        typingYieldStartedAt = 0;
+
         // 标记 sending
         state.patchBroadcastItem(campaign.id, item.id, {
           status: "sending",
+          attemptedAt: new Date().toISOString(),
+          errorCode: undefined,
           error: undefined,
+          retryAt: undefined,
         });
 
-        const chatId = state.ensureChatForContact(
-          item.contactId,
-          accountId
-        );
+        const contact = state.contacts.find(candidate => candidate.id === item.contactId);
+        const existingChat = !android && contact
+          ? findAccountPrivateChat(state.chats, state.contacts, contact, accountId)
+          : undefined;
+        const chatId = existingChat?.id ?? state.ensureChatForContact(item.contactId, accountId);
         if (!chatId) {
           state.patchBroadcastItem(campaign.id, item.id, {
             status: "failed",
+            errorCode: "chat_create_failed",
             error: "无法创建会话",
           });
           state.pauseBroadcastCampaign(campaign.id);
           return;
         }
+        const selectionState = useAppStore.getState();
+        const selectedChat = selectionState.chats?.find(chat => chat.id === selectionState.selectedChatId);
+        // In the collapsed multi-account sidebar, keep the open transcript on this campaign's account
+        // unless a voice recording is active (switching chats cancels recording).
+        const chatContactId = selectionState.chats.find(chat => chat.id === chatId)?.contactId || item.contactId;
+        const alreadyViewingTargetChat =
+          selectedChat?.id === chatId &&
+          (selectedChat.accountId || selectedChat.phoneId) === accountId;
+        if (
+          selectedChat?.contactId === item.contactId &&
+          !alreadyViewingTargetChat &&
+          !isVoiceRecordingActive()
+        ) {
+          selectionState.setSelectedChat(chatId, accountId);
+        }
 
         const hasMedia = broadcastItemMedia(campaign, item).length > 0;
+        let blockedByLock = false;
         const canSend = () => {
+          if (isAppLockActive()) {
+            blockedByLock = true;
+            return false;
+          }
+          if (blockedByLock) return false;
           const latest = useAppStore.getState();
           const current = latest.broadcastCampaigns.find(c => c.id === campaign.id);
-          return !cancelled && current?.status === "running" &&
-            current.items.some(i => i.id === item.id && i.status === "sending") &&
-            normalizeChannelId(latest.settings.sendChannel) === channelId;
+          const entry = current?.items.find(i => i.id === item.id && i.status === "sending");
+          return !cancelled && current?.status === "running" && !!entry &&
+            !confirmedBroadcastMessage(campaign,entry,latest.messages.find(message => message.id === entry.messageId)) &&
+            normalizeChannelId(latest.settings.sendChannel) === channelId && (!android || androidCampaignReady(latest, campaign)) && !routeChanged();
         };
 
         // 复用已有气泡（限速/暂停后再试），避免重复出站行；仅文本路径需要
         let msgId = hasMedia ? null : (item.messageId || null);
+        const deviceId = android ? campaign.accountId : (msgId && state.messages.find(message => message.id === msgId)?.deviceId) || state.selectedPhoneId;
         if (!hasMedia && msgId) {
           state.updateMessageDelivery(msgId, {
             deliveryStatus: "pending",
@@ -274,11 +411,11 @@ export function CampaignRunner() {
           msgId = state.enqueueOutgoingMessage({
             body: item.bodyRendered,
             chatId,
-            contactId: item.contactId,
+            contactId: chatContactId,
             phoneE164: item.phoneE164,
             channelId,
             accountId,
-            deviceId: state.selectedPhoneId,
+            deviceId,
             deliveryStatus: "pending",
             // 禁止 SendQueueWatcher 自动重试（与战役 runner 双发）
             systemKind: "broadcast_campaign",
@@ -294,7 +431,9 @@ export function CampaignRunner() {
         // Persist the in-flight marker before transport, so a crash cannot silently resend it.
         await flushPersist(() => useAppStore.getState());
         let result: CampaignSendResult;
-        if (hasMedia) {
+        if (isAppLockActive() && !canSend()) {
+          result = {ok:false, error:"automation_cancelled"};
+        } else if (hasMedia) {
           result = await sendBroadcastMedia({
             state,
             campaign,
@@ -312,7 +451,8 @@ export function CampaignRunner() {
               displayName: item.contactName,
               contactId: item.contactId,
               accountId,
-              deviceId: state.selectedPhoneId,
+              deviceId,
+              confirmPhoneSend: android,
             },
             {
               channelId,
@@ -352,7 +492,18 @@ export function CampaignRunner() {
 
         // 取消只能阻止尚未发送的条目；在途请求成功则照实记 sent，
         // 失败则收口为 skipped，不能重新回到 pending。
-        if (latest.status === "cancelled" && !result.ok && result.error !== "baileys_delivery_unknown") {
+        const currentMessage = useAppStore.getState().messages.find(message => message.id === msgId);
+        const rejected = result.error === "wa_send_rejected" || currentMessage?.waSendRejected;
+        const receipt = rejected || !result.ok && currentMessage?.deliveryStatus === "sent" && !android
+          ? undefined : confirmedBroadcastMessage(campaign,{...item,messageId:msgId || undefined},currentMessage);
+        const raw = result.raw as {id?: unknown; jid?: unknown; remoteId?: unknown; remoteJid?: unknown} | undefined;
+        const waId = raw?.id ?? raw?.remoteId;
+        const waJid = raw?.jid ?? raw?.remoteJid;
+        const remoteKey = typeof waId === "string" && typeof waJid === "string"
+          ? { waMessageId: waId, waKey: {id:waId, remoteJid:waJid, fromMe:true} } : {};
+        const deliveryUnknown = !receipt && (result.deliveryUncertain || result.error === "baileys_delivery_unknown" ||
+          (android && result.ok && result.status !== "sent"));
+        if (!receipt && latest.status === "cancelled" && !result.ok && !deliveryUnknown) {
           if (msgId) {
             useAppStore.getState().updateMessageDelivery(msgId, {
               deliveryStatus: "local",
@@ -361,39 +512,48 @@ export function CampaignRunner() {
           }
           useAppStore.getState().patchBroadcastItem(campaign.id, item.id, {
             status: "skipped",
+            errorCode: "campaign_cancelled",
             error: "战役已取消",
             messageId: msgId || undefined,
           });
           return;
         }
 
-        if (result.ok) {
-          const waId = (() => {
-            const raw = result.raw as { id?: string } | undefined;
-            return raw && typeof raw.id === "string" ? raw.id : undefined;
-          })();
-          if (msgId) {
+        if (!receipt && blockedByLock && !deliveryUnknown && !result.ok &&
+            (result.error === "automation_cancelled" || result.error === "send_paused")) {
+          const state = useAppStore.getState();
+          if (msgId) state.updateMessageDelivery(msgId, {deliveryStatus:"pending", lastError:undefined});
+          state.patchBroadcastItem(campaign.id, item.id, {status:"pending", errorCode:undefined, error:undefined});
+          return;
+        }
+
+        if (receipt || result.ok && !deliveryUnknown && !rejected) {
+          if (msgId && !receipt) {
             useAppStore.getState().updateMessageDelivery(msgId, {
-              deliveryStatus: result.status === "local" ? "local" : "sent",
+              deliveryStatus: result.status === "local" ? "local" : android ? "sent" : "server",
               lastError: undefined,
               deliveryUncertain: false,
-              ...(waId ? { waMessageId: waId } : {}),
+              ...remoteKey,
             });
           }
           useAppStore.getState().patchBroadcastItem(campaign.id, item.id, {
             status: "sent",
-            sentAt: new Date().toISOString(),
+            sentAt: receipt?.sentAt || new Date().toISOString(),
             messageId: msgId || undefined,
+            errorCode: undefined,
             error: undefined,
+            deliveryUncertain: false,
           });
         } else {
-          const err = result.error || "";
+          const err = rejected ? "wa_send_rejected" : !deliveryUnknown && routeChanged() ? "account_changed" : result.error || "";
+          if (rejected && currentMessage?.lastError) result.message = currentMessage.lastError;
+          if (err === "account_changed") result.message = routingError;
           const hard =
             err === "automation_cancelled" ||
             err === "overheated" ||
             err === "send_paused" ||
             err === "baileys_not_connected" ||
-            err === "baileys_delivery_unknown";
+            deliveryUnknown;
 
           if (err === "rate_limited") {
             // 气泡保持 pending（队列不捡 pending）；战役 item 仍 pending 待 runner 再试
@@ -403,17 +563,16 @@ export function CampaignRunner() {
                 lastError: result.message || "限速冷却中",
               });
             }
-            useAppStore.getState().patchBroadcastItem(campaign.id, item.id, {
-              status: "pending",
-              error: result.message || "限速冷却中",
-            });
             const wait = Math.min(
               result.retryAfterMs && result.retryAfterMs > 0
                 ? result.retryAfterMs
                 : 8000,
               120_000
             );
-            await new Promise((r) => setTimeout(r, wait));
+            const retryAt = globalSendReadyAt(globalGap) <= Date.now() ? new Date(Date.now() + wait).toISOString() : undefined;
+            useAppStore.getState().patchBroadcastItem(campaign.id, item.id, {
+              status: "pending", errorCode: err, error: result.message || "限速冷却中", retryAt,
+            });
             return;
           }
 
@@ -423,13 +582,21 @@ export function CampaignRunner() {
               useAppStore.getState().updateMessageDelivery(msgId, {
                 deliveryStatus: "failed",
                 lastError: result.message || err || "发送失败",
-                deliveryUncertain: err === "baileys_delivery_unknown",
+                deliveryUncertain: deliveryUnknown,
+                ...remoteKey,
+                ...(result.deviceId ? { deviceId: result.deviceId } : {}),
               });
             }
             useAppStore.getState().patchBroadcastItem(campaign.id, item.id, {
-              status: err === "baileys_delivery_unknown" ? "failed" : "pending",
-              error: result.message || err,
+              status: deliveryUnknown ? "failed" : "pending",
+              errorCode: err || (deliveryUnknown ? "baileys_delivery_unknown" : "send_blocked"),
+              deliveryUncertain: deliveryUnknown,
+              error: deliveryUnknown && result.deliveryUncertain
+                ? translateCurrent("runtime.sendUnknown", { reason: result.message || err })
+                : result.message || err,
             });
+            if (!deliveryUnknown && err === "baileys_not_connected" &&
+                pending.some(other => accountFor(other) !== accountId && accountReady(accountFor(other)))) return;
             useAppStore.getState().pauseBroadcastCampaign(campaign.id);
             useAppStore
               .getState()
@@ -444,12 +611,16 @@ export function CampaignRunner() {
             useAppStore.getState().updateMessageDelivery(msgId, {
               deliveryStatus: "failed",
               lastError: result.message || err || "发送失败",
+              waSendRejected: rejected || undefined,
+              ...remoteKey,
             });
           }
           useAppStore.getState().patchBroadcastItem(campaign.id, item.id, {
             status: "failed",
+            errorCode: err || "send_failed",
             error: (result.message || err || "发送失败").slice(0, 200),
           });
+          if (err === "account_changed") return;
           useAppStore.getState().pauseBroadcastCampaign(campaign.id);
           useAppStore.getState().pushToast(`群发已暂停：${result.message || err || "发送失败"}`, "error");
           return;
@@ -471,9 +642,10 @@ export function CampaignRunner() {
           c.items.some((item) => item.status === "sending")
         );
         if (campaign) {
-          state.pauseBroadcastCampaign(campaign.id);
           const item = campaign.items.find((i) => i.status === "sending");
           if (item) {
+            if (confirmedBroadcastMessage(campaign,item,state.messages.find(message => message.id === item.messageId))) return;
+            state.pauseBroadcastCampaign(campaign.id);
             if (item.messageId) {
               state.updateMessageDelivery(item.messageId, {
                 deliveryStatus: "failed",
@@ -483,6 +655,8 @@ export function CampaignRunner() {
             }
             state.patchBroadcastItem(campaign.id, item.id, {
               status: "failed",
+              errorCode: uncertain ? "baileys_delivery_unknown" : "send_failed",
+              deliveryUncertain: uncertain,
               error: msg.slice(0, 200),
             });
           }
@@ -492,6 +666,14 @@ export function CampaignRunner() {
       }
     };
 
+    const unsubscribe = useAppStore.subscribe((state, previous) => {
+      if (state.bridge === previous.bridge && state.settings.sendChannel === previous.settings.sendChannel) return;
+      const campaign = state.broadcastCampaigns.find(item => item.status === "running" && item.channelId === "android_bridge");
+      if (campaign && !androidCampaignReady(state, campaign)) {
+        state.pauseBroadcastCampaign(campaign.id);
+        state.pushToast(translateCurrent("broadcast.connectBridge"), "info");
+      }
+    });
     const id = window.setInterval(() => {
       void tick();
     }, TICK_MS);
@@ -499,6 +681,7 @@ export function CampaignRunner() {
 
     return () => {
       cancelled = true;
+      unsubscribe();
       window.clearInterval(id);
     };
   }, []);

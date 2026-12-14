@@ -2,7 +2,10 @@ import { useMemo } from "react";
 import { Search, Users, Smartphone, RefreshCw } from "lucide-react";
 import { useAppStore } from "@/store/appStore";
 import { isWaAccountConnected } from "@/lib/accountConnection";
-import { chatInView } from "@/store/accountScope";
+import {
+  chatInView,
+  hasDedicatedDefaultAccountSlot,
+} from "@/store/accountScope";
 import { SAVED_MESSAGES_CHAT_ID } from "@/types/crm";
 import { WapPlusMark } from "@/components/brand/WapPlusMark";
 import { Button } from "@/components/ui/primitives";
@@ -23,9 +26,12 @@ export function ChatWelcome() {
     (s) => s.settings.liveBaileysAccountId || s.settings.activeAccountId
   );
   const chats = useAppStore((s) => s.chats);
+  const hasDefaultAccountSlot = hasDedicatedDefaultAccountSlot(waAccounts);
   const hasChats = useMemo(() => chats.some(
-    (chat) => chat.id !== SAVED_MESSAGES_CHAT_ID && chatInView(chat, view || { type: "all" }, undefined, liveAccountId)
-  ), [chats, view, liveAccountId]);
+    (chat) =>
+      chat.id !== SAVED_MESSAGES_CHAT_ID &&
+      chatInView(chat, view || { type: "all" }, undefined, liveAccountId, hasDefaultAccountSlot)
+  ), [chats, view, liveAccountId, hasDefaultAccountSlot]);
   const isBaileys = sendChannel !== "android_bridge";
   const connected = isBaileys
     ? view?.type === "account"

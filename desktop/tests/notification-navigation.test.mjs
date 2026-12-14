@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const mocks = {
   "./persist": "export const persist = async () => {}; export const scheduleStatsRecompute = () => {};",
-  "@/lib/storage": "export const registerChatMessageReplacements = () => {}; export const clearStoredRemoteMessages = async () => {}; export const deleteStoredMessagesByKeys = async () => {}; export const updateStoredMessageAcks = async () => {};",
+  "@/lib/storage": "export const registerChatMessageReplacements = () => {}; export const clearStoredRemoteMessages = async () => {}; export const deleteStoredMessagesByKeys = async () => {}; export const updateStoredMessageEdits = async () => {}; export const updateStoredMessageAcks = async () => {};",
 "@/lib/mediaCache": "export const cacheMediaUrls=async(items)=>{for(const item of items)await cacheMediaUrl(item.messageId,item.url);};export const bridgeMessageMediaCacheId = (id, accountId) => accountId + ':' + id; export const cacheMediaUrl = async () => {};",
   "@/lib/composerActivity": "export const isComposerTypingBusy = () => false;",
   "@/lib/syncDebug": "export const noteMainThreadWork = () => {}; export const syncLog = () => {}; export const isSyncDebugEnabled = () => false;",
@@ -61,3 +61,69 @@ for (const mergeBeforeClick of [false, true]) {
     }
   });
 }
+
+test("fresh 1:1 inbound messages via non-live snapshot notify once without notifying old history or groups", async () => {
+  const originalWindow = globalThis.window, originalDocument = globalThis.document;
+  globalThis.window = { setTimeout };
+  globalThis.document = { hidden: true, hasFocus: () => false };
+  globalThis.navigationNotifications = [];
+  try {
+    let state = {
+      hydrated: true, activeNav: "crm", phones: [], messages: [], followUps: [], activities: [], peerPresenceByKey: {}, baileysUi: {},
+      contacts: [{ id: "c-1", accountId: "wa-a", boundPhoneId: "wa-a", name: "Alice", phone: "+12025550100", tags: [], stage: "new" }],
+      chats: [{ id: "chat-c-1", contactId: "c-1", accountId: "wa-a", phoneId: "wa-a", contactName: "Alice", lastMessage: "", unread: 0 }],
+      settings: { ...defaultSettings, notifyGroupMessagesEnabled: true, activeAccountId: "wa-a", liveBaileysAccountId: "wa-a", waAccounts: [{ id: "wa-a" }] },
+      draftReplyByChatId: {}, recomputeStats() {}, pushToast() {},
+    };
+    const ctx = { get: () => state, set: (patch) => { state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) }; } };
+    Object.assign(state, createUiSlice(ctx), createIngestSlice(ctx), createContactWorkspaceActions({
+      getState: ctx.get, setState: ctx.set, scheduleStatsRecompute() {}, persist() {},
+    }));
+
+    const nowMs = Date.now();
+    const freshIso = new Date(nowMs - 30_000).toISOString();
+    const oldHistoryIso = new Date(nowMs - 10 * 60_000).toISOString();
+    const freshGroupIso = new Date(nowMs - 10_000).toISOString();
+
+    await state.ingestBridgeEvents([{
+      type: "messages.sync",
+      deviceId: "wa-a",
+      payload: {
+        source: "snapshot",
+        live: false,
+        items: [
+          { id: "snap-fresh-1", jid: "12025550100@s.whatsapp.net", phoneE164: "+12025550100", body: "fresh catchup", direction: "in", sentAt: freshIso },
+          { id: "snap-group-1", jid: "123456@g.us", isGroup: true, senderName: "Bob", body: "group catchup", direction: "in", sentAt: freshGroupIso },
+        ],
+      },
+    }]);
+    assert.equal(globalThis.navigationNotifications.length, 1);
+    assert.equal(globalThis.navigationNotifications[0].body, "fresh catchup");
+
+    // Subsequent duplicate live delivery must not notify a second time.
+    await state.ingestBridgeEvents([{
+      type: "messages.sync",
+      deviceId: "wa-a",
+      payload: {
+        source: "notify",
+        live: true,
+        items: [{ id: "snap-fresh-1", jid: "12025550100@s.whatsapp.net", phoneE164: "+12025550100", body: "fresh catchup", direction: "in", sentAt: freshIso }],
+      },
+    }]);
+    assert.equal(globalThis.navigationNotifications.length, 1);
+
+    // Old history arriving on non-live sync must remain silent.
+    await state.ingestBridgeEvents([{
+      type: "messages.sync",
+      deviceId: "wa-a",
+      payload: {
+        source: "history",
+        live: false,
+        items: [{ id: "hist-old-1", jid: "12025550100@s.whatsapp.net", phoneE164: "+12025550100", body: "old history", direction: "in", sentAt: oldHistoryIso }],
+      },
+    }]);
+    assert.equal(globalThis.navigationNotifications.length, 1);
+  } finally {
+    globalThis.window = originalWindow; globalThis.document = originalDocument; delete globalThis.navigationNotifications;
+  }
+});

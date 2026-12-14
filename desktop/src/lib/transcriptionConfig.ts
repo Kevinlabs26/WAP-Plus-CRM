@@ -1,6 +1,7 @@
 import type { SettingsShape } from "@/store/settingsDefaults";
 import { GEMINI_DEFAULT_MODEL } from "./gemini.ts";
-import { isRetiredAiEndpoint, isRetiredAiModel } from "./retiredAiServices.ts";
+import { isBlockedAiModel, isRetiredAiEndpoint } from "./retiredAiServices.ts";
+import { groqKeys } from "./groq.ts";
 
 export type TranscriptionProvider = "none" | "openai" | "groq" | "gemini" | "custom";
 export const TRANSCRIPTION_DEFAULTS = {
@@ -19,13 +20,13 @@ export function resolveTranscriptionConfig(settings: Partial<SettingsShape>) {
   const defaults = TRANSCRIPTION_DEFAULTS[provider];
   const apiKey = legacy
     ? provider === "custom" ? settings.customAiKey : provider === "openai" ? settings.openaiKey
-      : provider === "groq" ? settings.groqKey : provider === "gemini" ? settings.geminiKey : ""
+      : provider === "groq" ? groqKeys(settings.groqKey)[0] : provider === "gemini" ? settings.geminiKey : ""
     : settings.transcriptionApiKey;
   const model = legacy
     ? provider === "custom" ? settings.customWhisperModel : provider === "gemini" ? settings.aiModel : defaults.model
     : settings.transcriptionModel;
   const baseUrl = legacy ? provider === "custom" ? settings.customAiBaseUrl : defaults.baseUrl : settings.transcriptionBaseUrl;
-  if (isRetiredAiEndpoint(baseUrl) || isRetiredAiModel(model)) return { provider: "none" as const, apiKey: "", model: "", baseUrl: "" };
+  if (isRetiredAiEndpoint(baseUrl) || isBlockedAiModel(model, provider === "custom" ? baseUrl : undefined)) return { provider: "none" as const, apiKey: "", model: "", baseUrl: "" };
   return { provider, apiKey: String(apiKey || "").trim(), model: String(model || defaults.model).trim(),
     baseUrl: String(baseUrl || defaults.baseUrl).trim().replace(/\/+$/, "") };
 }

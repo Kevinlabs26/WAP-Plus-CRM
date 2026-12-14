@@ -22,7 +22,7 @@ import { resolveAccountIdentity } from "@/lib/accountIdentity";
 
 type Props = {
   className?: string;
-  /** 打开时若无码自动 restart（弹窗用） */
+  /** 打开时可为尚未关联的账号请求二维码（弹窗用） */
   autoStart?: boolean;
   /** 更紧凑的说明文案 */
   compact?: boolean;
@@ -53,7 +53,7 @@ function statusHint(status: BaileysStatus | undefined, t: (key: TranslationKey, 
     return t("baileysConnect.restoringSession");
   }
   if (status.connection === "logged_out")
-    return t("baileysConnect.loggedOutPreparing");
+    return t("baileysConnect.loggedOut");
   if (status.connection === "error")
     return status.lastError || t("baileysConnect.errorQr");
   return status.lastError || t("baileysConnect.waitingQrShort");
@@ -74,6 +74,7 @@ export function BaileysConnectCard({
   const [hint, setHint] = useState("");
   const [pairingPhone, setPairingPhone] = useState("");
   const [pairingCode, setPairingCode] = useState("");
+  const [pairingError, setPairingError] = useState("");
   const [lastSyncedAt, setLastSyncedAt] = useState<Date>();
   const tauri = isTauri();
   const setBaileysUi = useAppStore((s) => s.setBaileysUi);
@@ -131,6 +132,7 @@ export function BaileysConnectCard({
         prev.connection === next.connection &&
         prev.qrDataUrl === next.qrDataUrl &&
         prev.lastError === next.lastError &&
+        prev.syncStorage?.receivingPaused === next.syncStorage?.receivingPaused &&
         (prev.user?.id || "") === (next.user?.id || "") &&
         (prev.user?.name || "") === (next.user?.name || "") &&
         (prev.reconnectAttempts ?? 0) === (next.reconnectAttempts ?? 0)
@@ -174,6 +176,8 @@ export function BaileysConnectCard({
     if (next.connection === "connected") {
       setError("");
       setHint("");
+      setPairingCode("");
+      setPairingError("");
       return;
     }
     if (next.lastError && next.connection !== "starting") {
@@ -193,14 +197,24 @@ export function BaileysConnectCard({
     applyStatus(next);
   };
 
-  const requestNewQr = async () => {
+  const canAutoStartQr = (next: BaileysStatus) => {
+    const account = useAppStore.getState().settings.waAccounts?.find(a => a.id === slotAccountId);
+    return !account?.historyPhoneE164 && !account?.phoneE164 &&
+      !next.user && !next.signedIn && !next.syncStorage?.receivingPaused && !next.qrDataUrl &&
+      (next.connection === "logged_out" || next.connection === "error" ||
+        next.connection === "qr" || !next.connection);
+  };
+
+  const requestNewQr = async (automatic = false) => {
     if (!tauri) {
       setError(t("baileysConnect.desktopRequiredShort"));
       return;
     }
     setBusyAction("qr");
+    setPairingCode("");
+    setPairingError("");
     statusGeneration.current++;
-    setHint(t("baileysConnect.generatingNewQr"));
+    setHint(t(automatic ? "baileysConnect.generatingNewQrWait" : "baileysConnect.generatingNewQr"));
     setError("");
     setStatus((s) =>
       s
@@ -210,8 +224,9 @@ export function BaileysConnectCard({
     try {
       const current = await baileysStatus(slotAccountId);
       applyStatus(current);
-      if (current.connection === "connected" || current.signedIn) return;
-      await baileysRestart(true, slotAccountId);
+      if (current.connection === "connected" || current.signedIn ||
+          (automatic && !canAutoStartQr(current))) return;
+      await baileysRestart(!automatic, slotAccountId);
       const deadline = Date.now() + 45_000;
       while (Date.now() < deadline) {
         await new Promise((r) => window.setTimeout(r, 800));
@@ -237,21 +252,19 @@ export function BaileysConnectCard({
   };
 
   const requestPairing = async () => {
-    if (!tauri) {
-      setError("配对码只能在桌面端使用");
-      return;
-    }
+    if (!tauri || busy) return;
     setBusyAction("pairing");
-    setError("");
+    setPairingCode("");
+    setPairingError("");
     try {
       const result = await baileysPairingCode(pairingPhone, slotAccountId);
-      setPairingCode(result.code);
-      setHint("请在手机 WhatsApp：设置 → 已连接的设备 → 连接设备 → 使用电话号码连接中输入此配对码");
+      if (currentSlotRef.current === slotAccountId) setPairingCode(result.code);
     } catch (reason) {
-      setPairingCode("");
-      setError(reason instanceof Error ? reason.message : String(reason));
+      if (currentSlotRef.current === slotAccountId) {
+        setPairingError(reason instanceof Error ? reason.message : String(reason));
+      }
     } finally {
-      setBusyAction(null);
+      if (currentSlotRef.current === slotAccountId) setBusyAction(null);
     }
   };
 
@@ -320,7 +333,10 @@ export function BaileysConnectCard({
     setStatus(undefined);
     setError("");
     setHint("");
+    setPairingPhone("");
     setPairingCode("");
+    setPairingError("");
+    setBusyAction(action => action === "pairing" ? null : action);
     setLastSyncedAt(undefined);
     let cancelled = false;
     const tick = async () => {
@@ -354,7 +370,7 @@ export function BaileysConnectCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tauri, slotAccountId]);
 
-  // 弹窗/连接页：仅「确实没会话」时要码；已连接/重连中绝不 clearAuth
+  // 弹窗只给尚未绑定的账号唤起二维码。
   useEffect(() => {
     if (!autoStart || !tauri || busy) return;
     let cancelled = false;
@@ -363,28 +379,9 @@ export function BaileysConnectCard({
         const cur = await baileysStatus(slotAccountId);
         if (cancelled) return;
         applyStatus(cur);
-        if (cur.connection === "connected") return;
-        // 网络错误不等于凭据失效；自动开登录窗不能清掉仍有效的会话。
-        if (cur.signedIn) return;
-        // 重连中：等 bridge 自己恢复，不要 restart 清掉登录
-        if (
-          cur.connection === "reconnecting" ||
-          cur.connection === "starting"
-        ) {
-          return;
-        }
-        if (cur.qrDataUrl) return;
-        // 仅 logged_out / error / 无码 qr 时出新码
-        if (
-          cur.connection === "logged_out" ||
-          cur.connection === "error" ||
-          cur.connection === "qr" ||
-          !cur.connection
-        ) {
-          if (sessionStorage.getItem(popupAutoStartKey) === "1") return;
-          sessionStorage.setItem(popupAutoStartKey, "1");
-          await requestNewQr();
-        }
+        if (!canAutoStartQr(cur) || sessionStorage.getItem(popupAutoStartKey) === "1") return;
+        sessionStorage.setItem(popupAutoStartKey, "1");
+        await requestNewQr(true);
       } catch {
         /* Watcher 会提示 */
       }
@@ -398,6 +395,7 @@ export function BaileysConnectCard({
   // 禁止：状态一变就 baileysRestart(true) —— 会把已登录会话清掉并导致顶栏闪烁
 
   const connectedUi = status?.connection === "connected";
+  const storagePaused = status?.syncStorage?.receivingPaused === true;
   const embedded = variant === "embedded";
 
   const doLogout = () =>
@@ -614,6 +612,42 @@ export function BaileysConnectCard({
     />
   ) : null;
 
+  const pairingControls = (
+    <div className="mt-3 border-t border-zinc-800 pt-3 text-left">
+      <p className="mb-1 text-2xs text-zinc-400">{t("baileysConnect.pairingPhone")}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          type="tel"
+          aria-label={t("baileysConnect.pairingPhone")}
+          value={pairingPhone}
+          disabled={busyAction === "pairing" || !tauri}
+          onChange={(event) => {
+            setPairingPhone(event.target.value);
+            setPairingCode("");
+            setPairingError("");
+          }}
+          className="ui-control min-w-28 flex-1 px-2 py-1.5 text-xs"
+        />
+        <Button
+          variant="secondary"
+          size="sm"
+          className="text-2xs"
+          disabled={busy || !tauri || pairingPhone.replace(/\D/g, "").length < 7}
+          onClick={() => void requestPairing()}
+        >
+          {busyAction === "pairing" ? t("baileysConnect.generating") : t("baileysConnect.getPairingCode")}
+        </Button>
+      </div>
+      {pairingError && <p role="alert" className="mt-2 break-words text-2xs text-amber-200">{pairingError}</p>}
+      {pairingCode && (
+        <div role="status" className="mt-2 space-y-1">
+          <p className="rounded bg-emerald-500/10 px-3 py-2 text-center text-lg font-semibold tracking-[0.25em] text-emerald-200">{pairingCode}</p>
+          <p className="text-2xs text-zinc-400">{t("baileysConnect.pairingInstructions")}</p>
+        </div>
+      )}
+    </div>
+  );
+
   // 嵌在账号卡：无外框，避免双重边框
   if (embedded) {
     if (connectedUi) {
@@ -625,7 +659,7 @@ export function BaileysConnectCard({
         </div>
       );
     }
-    // 未连接：紧凑扫码区
+    // 未连接：扫码和手机号配对
     return (
       <div className={className}>
         {status?.qrDataUrl ? (
@@ -657,7 +691,7 @@ export function BaileysConnectCard({
                   : t("baileysConnect.generating")
                 : error || hint || t("baileysConnect.waitingQrShort")}
             </p>
-            {(status?.connection === "reconnecting" ||
+            {(storagePaused || status?.connection === "reconnecting" ||
               status?.connection === "starting") && (
               <Button
                 variant="secondary"
@@ -668,20 +702,23 @@ export function BaileysConnectCard({
                 {busyAction === "reconnect" ? t("baileysConnect.reconnecting") : t("baileysConnect.safeReconnect")}
               </Button>
             )}
-            <Button
-              variant="primary"
-              size="sm" className="w-full text-2xs"
-              disabled={busy || !tauri}
-              onClick={() => {
-                sessionStorage.removeItem("wap-baileys-auto-restart");
-                sessionStorage.removeItem(popupAutoStartKey);
-                void requestNewQr();
-              }}
-            >
-              {busyAction === "qr" ? t("baileysConnect.generating") : t("baileysConnect.getQr")}
-            </Button>
+            {!storagePaused && (
+              <Button
+                variant="primary"
+                size="sm" className="w-full text-2xs"
+                disabled={busy || !tauri}
+                onClick={() => {
+                  sessionStorage.removeItem("wap-baileys-auto-restart");
+                  sessionStorage.removeItem(popupAutoStartKey);
+                  void requestNewQr();
+                }}
+              >
+                {busyAction === "qr" ? t("baileysConnect.generating") : t("baileysConnect.getQr")}
+              </Button>
+            )}
           </div>
         )}
+        {!storagePaused && pairingControls}
       </div>
     );
   }
@@ -735,32 +772,6 @@ export function BaileysConnectCard({
           >
             {busyAction === "qr" ? t("baileysConnect.generating") : t("baileysConnect.refreshQr")}
           </Button>
-          <div className="mt-3 border-t border-zinc-800 pt-3 text-left">
-            <div className="mb-1 text-2xs text-zinc-500">也可以使用手机号配对（包含国家码）</div>
-            <div className="flex gap-2">
-              <input
-                value={pairingPhone}
-                onChange={(event) => setPairingPhone(event.target.value)}
-                placeholder="例如 8613812345678"
-                className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-100 outline-none focus:border-brand"
-                inputMode="tel"
-              />
-              <Button
-                variant="secondary"
-                size="sm"
-                className="text-2xs"
-                disabled={busy || !tauri || pairingPhone.replace(/\D/g, "").length < 7}
-                onClick={() => void requestPairing()}
-              >
-                {busyAction === "pairing" ? "生成中…" : "获取配对码"}
-              </Button>
-            </div>
-            {pairingCode && (
-              <div className="mt-2 rounded bg-emerald-500/10 px-3 py-2 text-center text-lg font-semibold tracking-[0.25em] text-emerald-200">
-                {pairingCode}
-              </div>
-            )}
-          </div>
         </>
       ) : (
         <div className="space-y-2 py-5">
@@ -771,7 +782,7 @@ export function BaileysConnectCard({
                 : t("baileysConnect.generatingNewQrWait")
               : error || hint || t("baileysConnect.startingWaitQr")}
           </div>
-          {(status?.connection === "reconnecting" ||
+          {(storagePaused || status?.connection === "reconnecting" ||
             status?.connection === "starting") && (
             <Button
               variant="secondary"
@@ -782,44 +793,20 @@ export function BaileysConnectCard({
               {busyAction === "reconnect" ? t("baileysConnect.reconnecting") : t("baileysConnect.safeReconnectKeepLogin")}
             </Button>
           )}
-          <Button
-            variant="primary"
-            size="sm" className="text-2xs"
-            disabled={busy || !tauri}
-            onClick={() => {
-              sessionStorage.removeItem("wap-baileys-auto-restart");
-              sessionStorage.removeItem(popupAutoStartKey);
-              void requestNewQr();
-            }}
-          >
-            {busyAction === "qr" ? t("baileysConnect.generating") : t("baileysConnect.getNewQr")}
-          </Button>
-          <div className="mt-3 border-t border-zinc-800 pt-3 text-left">
-            <div className="mb-1 text-2xs text-zinc-500">或使用手机号配对（需包含国家码）</div>
-            <div className="flex gap-2">
-              <input
-                value={pairingPhone}
-                onChange={(event) => setPairingPhone(event.target.value)}
-                placeholder="例如 8613812345678"
-                className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-100 outline-none focus:border-brand"
-                inputMode="tel"
-              />
-              <Button
-                variant="secondary"
-                size="sm"
-                className="text-2xs"
-                disabled={busy || !tauri || pairingPhone.replace(/\D/g, "").length < 7}
-                onClick={() => void requestPairing()}
-              >
-                {busyAction === "pairing" ? "生成中…" : "获取配对码"}
-              </Button>
-            </div>
-            {pairingCode && (
-              <div className="mt-2 rounded bg-emerald-500/10 px-3 py-2 text-center text-lg font-semibold tracking-[0.25em] text-emerald-200">
-                {pairingCode}
-              </div>
-            )}
-          </div>
+          {!storagePaused && (
+            <Button
+              variant="primary"
+              size="sm" className="text-2xs"
+              disabled={busy || !tauri}
+              onClick={() => {
+                sessionStorage.removeItem("wap-baileys-auto-restart");
+                sessionStorage.removeItem(popupAutoStartKey);
+                void requestNewQr();
+              }}
+            >
+              {busyAction === "qr" ? t("baileysConnect.generating") : t("baileysConnect.getNewQr")}
+            </Button>
+          )}
           {!compact && (
             <button
               type="button"
@@ -832,6 +819,7 @@ export function BaileysConnectCard({
           )}
         </div>
       )}
+      {!connectedUi && !storagePaused && pairingControls}
       <p className="mt-2 text-2xs text-zinc-600">
         {t("baileysConnect.unofficialWarning")}
       </p>

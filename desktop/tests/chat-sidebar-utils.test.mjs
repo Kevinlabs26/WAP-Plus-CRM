@@ -18,6 +18,21 @@ const mod = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`
 );
 
+test("a cold chat shows its last message receipt before it is opened", () => {
+  const sentAt = "2026-12-03T20:25:00.000Z";
+  const chat = { id: "c", accountId: "wa-a", updatedAt: "2026-12-03T20:30:00Z", lastMessage: "old preview", lastMessageDirection: "out" };
+  const coldStatus = preview => mod.buildChatActivityMapsFromPreviews([preview], undefined, {}).lastDeliveryStatusByChat.get(chat.id);
+  const receipt = { messageId: "m", sentAt, body: "hello", status: "delivered",
+    previewUpdatedAt: chat.updatedAt, previewBody: chat.lastMessage };
+  assert.equal(coldStatus({ ...chat, lastMessageReceipt: receipt }), "delivered");
+  assert.equal(coldStatus({ ...chat, lastMessageReceipt: { ...receipt, status: "read" } }), "read");
+  assert.equal(coldStatus({ ...chat, lastMessageReceipt: receipt, lastMessage: "new reply" }), undefined);
+  const older = { id: "old", chatId: "c", accountId: "wa-a", direction: "in", body: "older", sentAt: "2026-12-03T20:24:00.000Z" };
+  const withOlderHistory = mod.buildChatActivityMapsFromPreviews([{ ...chat, lastMessageReceipt: receipt }], undefined, { c: [older] });
+  assert.equal(withOlderHistory.lastBodyByChat.get(chat.id), "hello");
+  assert.equal(withOlderHistory.lastDeliveryStatusByChat.get(chat.id), "delivered");
+});
+
 test("sidebar activity includes sent campaigns and schedules but excludes system notices", () => {
   for (const systemKind of ['broadcast_campaign', 'scheduled_message', 'scheduled_plan']) {
     const message = { id: 'sent', chatId: 'chat', direction: 'out', body: 'sent text',
@@ -130,6 +145,26 @@ test("sidebar preview uses the newest indexed message instead of stale chat prev
   });
 
   assert.equal(result.lastBodyByChat.get("chat-1"), "new message");
+});
+
+test("sidebar reuses untouched message buckets and refreshes on owner changes", () => {
+  const chat = (id, accountId) => ({ id, accountId });
+  const message = (id, chatId, accountId, sentAt) => ({ id, chatId, accountId, sentAt, body: id, direction: "in" });
+  let scans = 0;
+  const a = new Proxy([
+    message("a-one", "a", "wa-a", "2026-11-01T00:00:00Z"),
+    message("a-two", "a", "wa-b", "2026-11-02T00:00:00Z"),
+    message("misfiled", "b", "wa-a", "2026-11-03T00:00:00Z"),
+  ], { get(target, key, receiver) {
+    if (key === Symbol.iterator) scans++;
+    return Reflect.get(target, key, receiver);
+  } });
+  const read = (owner, b) => mod.buildChatActivityMapsFromPreviews([chat("a", owner), chat("b", "wa-b")], undefined, { a, b });
+  assert.equal(read("wa-a", []).lastBodyByChat.get("a"), "a-one");
+  assert.equal(read("wa-a", [message("new", "b", "wa-b", "2026-11-03T00:00:00Z")]).lastBodyByChat.get("b"), "new");
+  assert.equal(scans, 1);
+  assert.equal(read("wa-b", []).lastBodyByChat.get("a"), "a-two");
+  assert.equal(scans, 2);
 });
 
 test("sidebar preview ignores a newer message from another account", () => {
@@ -399,7 +434,7 @@ test("incoming lead date headers expose batch ids and hide collapsed dates", asy
   );
 });
 
-test("all-account contacts keep one folder assignment across accounts", async () => {
+test("all-account contacts merge in shared folders and stay separate in account folders", async () => {
   const built = buildSync({
     entryPoints: [join(dir, "../src/components/layout/buildSidebarItems.ts")],
     bundle: true,
@@ -412,7 +447,7 @@ test("all-account contacts keep one folder assignment across accounts", async ()
   const folderMod = await import(
     `data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString("base64")}`
   );
-  const items = folderMod.buildSidebarItems({
+  const args = {
     listTab: "chats",
     archivedCount: 0,
     showArchived: false,
@@ -433,13 +468,42 @@ test("all-account contacts keep one folder assignment across accounts", async ()
     ungroupedCollapsed: false,
     query: "",
     folderDisplayName: (folder) => folder.name,
-  });
+  };
+  const items = folderMod.buildSidebarItems(args);
 
   const chats = items.filter((item) => item.kind === "chat");
   assert.equal(chats.length, 1);
   assert.equal(chats[0].folderId, "folder-a");
   assert.deepEqual(chats[0].memberChatIds, ["chat-a", "chat-b"]);
   assert.equal(chats[0].accountCount, 2);
+
+  const accountFolders = args.chatFolders.map((folder, index) => ({
+    ...folder,
+    scope: { type: "account", accountId: args.filteredChats[index].accountId },
+  }));
+  const accountRows = folderMod.buildSidebarItems({ ...args, chatFolders: accountFolders })
+    .filter((item) => item.kind === "chat");
+  assert.deepEqual(accountRows.map((item) => [item.folderId, item.chat.id, item.memberChatIds]), [
+    ["folder-a", "chat-a", ["chat-a"]],
+    ["folder-b", "chat-b", ["chat-b"]],
+  ]);
+  const oneFiled = folderMod.buildSidebarItems({ ...args, chatFolders: accountFolders.slice(0, 1) })
+    .filter((item) => item.kind === "chat");
+  assert.deepEqual(oneFiled.map((item) => [item.folderId, item.chat.id]), [
+    ["folder-a", "chat-a"],
+    [null, "chat-b"],
+  ]);
+  const mixedLegacyFolder = { ...accountFolders[0], chatIds: ["chat-a", "chat-b"] };
+  const mixedLegacyRows = folderMod.buildSidebarItems({
+    ...args,
+    chatFolders: [mixedLegacyFolder],
+    chatFolderClones: [{ id: "foreign-copy", folderId: "folder-a", sourceChatId: "chat-b" }],
+  }).filter((item) => item.kind === "chat");
+  assert.deepEqual(mixedLegacyRows.map((item) => [item.folderId, item.chat.id]), [
+    ["folder-a", "chat-a"],
+    [null, "chat-b"],
+  ]);
+  assert.deepEqual(mixedLegacyFolder.chatIds, ["chat-a", "chat-b"]);
 });
 
 test("group filters keep private chats and search results discoverable", () => {

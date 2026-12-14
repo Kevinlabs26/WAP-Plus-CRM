@@ -4,6 +4,7 @@ import { useAppStore } from "@/store/appStore";
 import { Switch } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { TRANSLATE_LANGS } from "@/lib/translateDraft";
 
 export function TranslationQuickSettingsPopover({
   onClose,
@@ -79,17 +80,11 @@ export function TranslationQuickSettingsPopover({
             onChange={(event) => updateSettings({ translateTargetLang: event.target.value })}
             className="ui-control min-w-0 flex-1 px-2 text-[12px]"
           >
-            <option value="en">English</option>
-            <option value="zh">中文</option>
-            <option value="fr">Français</option>
-            <option value="es">Español</option>
-            <option value="de">Deutsch</option>
-            <option value="pt">Português</option>
-            <option value="ru">Русский</option>
-            <option value="ar">العربية</option>
-            <option value="sw">Kiswahili</option>
-            <option value="ja">日本語</option>
-            <option value="ko">한국어</option>
+            {TRANSLATE_LANGS.map((lang) => (
+              <option key={lang.code} value={lang.code}>
+                {lang.label}
+              </option>
+            ))}
           </select>
         </label>
         <button type="button" onClick={onOpenSettings} aria-label={t("translation.openSettings")} title={t("translation.openSettings")} className="flex shrink-0 items-center gap-1 rounded-lg border border-zinc-700 px-2 py-1.5 text-[11px] text-zinc-400 hover:border-brand/50 hover:text-brand">

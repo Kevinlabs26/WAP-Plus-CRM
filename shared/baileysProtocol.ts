@@ -11,7 +11,7 @@ import versions from "./baileys-versions.json" with { type: "json" };
 export const BAILEYS_BRIDGE_PROTOCOL_VERSION =
   versions.BAILEYS_BRIDGE_PROTOCOL_VERSION as 4;
 export const BAILEYS_LIBRARY_VERSION =
-  versions.BAILEYS_LIBRARY_VERSION as "7.0.0-rc14";
+  versions.BAILEYS_LIBRARY_VERSION as "7.0.1";
 
 export type BaileysConnectionState =
   | "starting"
@@ -45,6 +45,7 @@ export interface BaileysBridgeStatus {
   presenceEventCount?: number;
   lastPresenceDebug?: Record<string, unknown> | null;
   eventCursor?: number;
+  syncStorage?: { receivingPaused: boolean };
   capabilities?: { nativeVideo?: boolean; nativeVideoStream?: boolean; documentStream?: boolean };
 }
 
@@ -53,6 +54,7 @@ export type BaileysEventType =
   | "contacts.sync"
   | "messages.sync"
   | "messages.ack"
+  | "messages.edit"
   | "presence.update"
   | "group.join_request"
   | "messages.delete"
