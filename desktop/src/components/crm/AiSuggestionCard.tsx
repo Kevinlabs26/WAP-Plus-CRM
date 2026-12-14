@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/i18n";
+import { LocalAiGenerationTimer } from "@/components/ui/LocalAiGenerationTimer";
 import { getTranslationContextKey, translateDraftText } from "@/lib/translateDraft";
 import type { SuggestionRewriteStyle } from "@/lib/aiSuggestPrompts";
 import type { AppSettings } from "@/store/appStore";
@@ -34,6 +35,7 @@ export function AiSuggestionCard({ text, contextKey, settings, language, onInser
   const [refiningStyle, setRefiningStyle] = useState<SuggestionRewriteStyle | null>(null);
   const [refineError, setRefineError] = useState("");
   const refineAbortRef = useRef<AbortController | null>(null);
+  const refineStartedAt = useRef(0);
 
   const original = draft?.context === contextKey && draft.source === text ? draft.text : text;
   const [result, setResult] = useState<{ key: string; text: string; error: string } | null>(null);
@@ -83,6 +85,7 @@ export function AiSuggestionCard({ text, contextKey, settings, language, onInser
     refineAbortRef.current?.abort();
     const controller = new AbortController();
     refineAbortRef.current = controller;
+    refineStartedAt.current = Date.now();
     setRefiningStyle(style);
     setRefineError("");
     try {
@@ -143,10 +146,15 @@ export function AiSuggestionCard({ text, contextKey, settings, language, onInser
               onClick={() => void handleRefine(style)}
               className="inline-flex items-center gap-1 rounded-full border border-zinc-700/80 px-2 py-0.5 text-[10px] text-zinc-400 transition-colors hover:border-brand/40 hover:text-zinc-200 disabled:opacity-50"
             >
-              {refiningStyle === style && <span className="inline-block h-2.5 w-2.5 animate-spin rounded-full border border-current border-t-transparent" aria-hidden="true" />}
+              {refiningStyle === style && settings.aiProvider !== "ollama" && <span className="inline-block h-2.5 w-2.5 animate-spin rounded-full border border-current border-t-transparent" aria-hidden="true" />}
               {t(labelKey)}
             </button>
           ))}
+        </div>
+      )}
+      {refiningStyle && settings.aiProvider === "ollama" && (
+        <div className="mt-1 text-[11px] text-zinc-500">
+          <LocalAiGenerationTimer startedAt={refineStartedAt.current} />
         </div>
       )}
       {refineError && <p role="alert" className="mt-1 text-[10px] text-amber-500">{refineError}</p>}

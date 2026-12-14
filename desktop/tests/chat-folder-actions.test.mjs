@@ -55,6 +55,49 @@ test("folders can nest repeatedly, inherit the parent account scope and reject a
   assert.deepEqual(settings,before);assert.match(toasts.at(-1),/不存在/);
 });
 
+test("a folder stays in the account where its creation dialog was opened", () => {
+  const openedView = { type: "account", accountId: "wa-a" };
+  let settings = { accountViewMode: { type: "account", accountId: "wa-b" }, chatFolders: [], chatFolderClones: [] };
+  const actions = createChatFolderActions({
+    getSettings: () => settings,
+    updateSettings: patch => { settings = { ...settings, ...patch }; },
+    pushToast() {},
+  });
+  const accountFolder = actions.createChatFolder("Account folder", undefined, openedView);
+  const child = actions.createChatFolder("Child", accountFolder, settings.accountViewMode);
+  const shared = actions.createChatFolder("Shared folder", undefined, { type: "all" });
+  assert.deepEqual(settings.chatFolders.find(folder => folder.id === accountFolder).scope, openedView);
+  assert.deepEqual(settings.chatFolders.find(folder => folder.id === child).scope, openedView);
+  assert.deepEqual(settings.chatFolders.find(folder => folder.id === shared).scope, { type: "all" });
+});
+
+test("moving or copying a conversation into another account's folder leaves its membership intact", () => {
+  const accountFolder = (id, accountId, chatIds = []) => ({ id, scope: { type: "account", accountId }, chatIds });
+  let settings = {
+    waAccounts: [{ id: "wa-a" }, { id: "wa-b" }], liveBaileysAccountId: "wa-a",
+    chatFolders: [
+      accountFolder("a", "wa-a", ["chat-a"]),
+      accountFolder("b", "wa-b", ["chat-b"]),
+      { id: "shared", scope: { type: "all" }, chatIds: [] },
+    ],
+    chatFolderClones: [],
+    leadInbox: { collectedChatIds: [], dismissedChatIds: [] },
+  };
+  const actions = createChatFolderActions({
+    getSettings: () => settings,
+    getChatAccountId: id => ({ "chat-a": "wa-a", "chat-b": "wa-b" })[id],
+    updateSettings: patch => { settings = { ...settings, ...patch }; },
+    pushToast() {},
+  });
+  assert.equal(actions.moveChatToFolder("chat-b", "a"), false);
+  assert.equal(actions.moveChatsToFolders([{ chatId: "chat-b", folderId: "a" }]), 0);
+  actions.cloneChatToFolder("chat-b", "a");
+  assert.deepEqual(settings.chatFolders.map(folder => folder.chatIds), [["chat-a"], ["chat-b"], []]);
+  assert.deepEqual(settings.chatFolderClones, []);
+  assert.equal(actions.moveChatToFolder("chat-b", "shared"), true);
+  assert.deepEqual(settings.chatFolders.map(folder => folder.chatIds), [["chat-a"], [], ["chat-b"]]);
+});
+
 test("deleting an intermediate folder lifts its children while preserving deeper folders, members and copies", () => {
   let settings={chatFolders:[
     {id:"root",name:"Root",chatIds:[]},

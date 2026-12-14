@@ -1,6 +1,7 @@
 import http from "node:http";
+import { isAbsolute, resolve } from "node:path";
 import { createBaileysRequestHandler } from "./httpServer.mjs";
-import { json, requestBody, writeCors } from "./httpUtil.mjs";
+import { isValidWapToken, json, requestBody, writeCors } from "./httpUtil.mjs";
 
 const RESERVED_WINDOWS_DEVICE_NAMES = new Set(["con", "prn", "aux", "nul"]);
 
@@ -19,16 +20,44 @@ function createHttpError(status, message) {
   return Object.assign(new Error(message), { status });
 }
 
-function assertEnsurePayload(body) {
+function normalizeComparablePath(targetPath) {
+  return process.platform === "win32" ? targetPath.toLowerCase() : targetPath;
+}
+
+/**
+ * Resolve and confine a session auth directory to `<authRoot>/<accountId>` when authRoot is configured.
+ */
+export function resolveSafeSessionAuthDir(rawAuthDir, accountId, authRoot = "") {
+  const trimmedAuthDir = String(rawAuthDir || "").trim();
+  if (!trimmedAuthDir || trimmedAuthDir.includes("\0")) {
+    throw createHttpError(400, "invalid authDir");
+  }
+  const pathSegments = trimmedAuthDir.split(/[\\/]+/);
+  if (pathSegments.includes("..")) {
+    throw createHttpError(400, "invalid authDir traversal");
+  }
+  const trimmedRoot = String(authRoot || "").trim();
+  if (!trimmedRoot) {
+    return trimmedAuthDir;
+  }
+  if (!isAbsolute(trimmedAuthDir)) {
+    throw createHttpError(400, "authDir must be an absolute path");
+  }
+  const normalizedAuthDir = resolve(trimmedAuthDir);
+  const expectedAuthDir = resolve(trimmedRoot, accountId);
+  if (normalizeComparablePath(normalizedAuthDir) !== normalizeComparablePath(expectedAuthDir)) {
+    throw createHttpError(400, "authDir outside allowed authRoot");
+  }
+  return normalizedAuthDir;
+}
+
+function assertEnsurePayload(body, authRoot = "") {
   const accountId = String(body?.accountId || "");
-  const authDir = String(body?.authDir || "").trim();
   const spoolKeyHex = String(body?.spoolKeyHex || "");
   if (!isValidSessionAccountId(accountId)) {
     throw createHttpError(400, "invalid accountId");
   }
-  if (!authDir) {
-    throw createHttpError(400, "missing authDir");
-  }
+  const authDir = resolveSafeSessionAuthDir(body?.authDir, accountId, authRoot);
   if (!/^[a-f0-9]{64}$/i.test(spoolKeyHex)) {
     throw createHttpError(400, "invalid spoolKeyHex");
   }
@@ -66,13 +95,13 @@ function collectSessionHealthSummary(sessions) {
 /**
  * Build an in-memory multi-session coordinator and HTTP handler routing by X-Wap-Account-Id.
  */
-export function createMultiSessionHost({ token, createSession, logger }) {
+export function createMultiSessionHost({ token, createSession, logger, authRoot = "" }) {
   const sessions = new Map();
   const pendingEnsures = new Map();
   const pendingStops = new Map();
 
   async function ensureSession(rawBody) {
-    const { accountId, authDir, spoolKeyHex } = assertEnsurePayload(rawBody);
+    const { accountId, authDir, spoolKeyHex } = assertEnsurePayload(rawBody, authRoot);
     const activeStop = pendingStops.get(accountId);
     if (activeStop) await activeStop.catch(() => {});
 
@@ -174,7 +203,7 @@ export function createMultiSessionHost({ token, createSession, logger }) {
     try {
       if (!writeCors(req, res)) return json(res, 403, { error: "origin not allowed" });
       if (req.method === "OPTIONS") return json(res, 204, {});
-      if (!token || req.headers["x-wap-token"] !== token) {
+      if (!isValidWapToken(req.headers["x-wap-token"], token)) {
         return json(res, 401, { error: "unauthorized" });
       }
       const url = new URL(req.url || "/", "http://127.0.0.1");
@@ -207,8 +236,8 @@ export function createMultiSessionHost({ token, createSession, logger }) {
 /**
  * Start the shared localhost HTTP server for multi-session pool mode.
  */
-export function startMultiSessionServer({ port = 0, token, createSession, logger }) {
-  const host = createMultiSessionHost({ token, createSession, logger });
+export function startMultiSessionServer({ port = 0, token, createSession, logger, authRoot = "" }) {
+  const host = createMultiSessionHost({ token, createSession, logger, authRoot });
   const server = http.createServer((req, res) => {
     void host.handleRequest(req, res);
   });

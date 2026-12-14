@@ -82,6 +82,7 @@ import { useSaveContact } from "./useSaveContact";
 import { useForwardMessage } from "./useForwardMessage";
 import { useMessageActions } from "./useMessageActions";
 import { useAiMessageReply } from "./useAiMessageReply";
+import { LocalAiGenerationTimer } from "@/components/ui/LocalAiGenerationTimer";
 import { usePeerPresence } from "./usePeerPresence";
 import { retryMessage as retryMessageAction } from "./retryMessageAction";
 import { reloadMedia as reloadMediaAction } from "./reloadMediaAction";
@@ -451,7 +452,7 @@ export function ChatPanel() {
   const mentionTrackerRef = useRef<
     { token: string; jid: string; everyone?: boolean }[]
   >([]);
-  const { aiReply, aiReplyingId } = useAiMessageReply({
+  const { aiReply, aiReplyingId, localAiStartedAt, localAiError } = useAiMessageReply({
     chatId: selectedChatId, contact: activeContact, accountId: chatAccountId,
     messages: chatMessages, getDraft: readComposerDraft, editingId, replyTo,
     setDraftReply, setReplyTo,
@@ -1508,8 +1509,8 @@ export function ChatPanel() {
     if (reply.media.kind === "audio") return await sendAudio(file, body);
     return await sendFile(file, body, true);
   });
-  const composerOnSendImage = useEventCallback((file: File, caption?: string) =>
-    sendImage(file, false, caption)
+  const composerOnSendImage = useEventCallback((file: File, caption?: string, preserveDraft?: boolean) =>
+    sendImage(file, false, caption, preserveDraft)
   );
   const composerOnSendSticker = useEventCallback((file: File) =>
     sendImage(file, true)
@@ -1800,6 +1801,16 @@ export function ChatPanel() {
           onSelectStartAccount={isBaileys ? selectStartAccount : undefined}
         />}
 
+        {!localOnlyChat && localAiStartedAt !== null && (
+          <div className="shrink-0 px-3 py-1 text-xs text-zinc-500">
+            <LocalAiGenerationTimer startedAt={localAiStartedAt} />
+          </div>
+        )}
+        {!localOnlyChat && localAiError && (
+          <p role="alert" className="mx-3 mb-1 shrink-0 break-words rounded bg-amber-500/10 px-2 py-1 text-xs text-amber-500">
+            {localAiError}
+          </p>
+        )}
         {localOnlyChat ? (
           <SavedMessagesComposer
             draft={savedDraft}

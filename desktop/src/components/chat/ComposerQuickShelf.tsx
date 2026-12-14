@@ -2,7 +2,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, Pencil, Play, P
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n, type TranslationKey } from "@/i18n";
-import { emitQuickReplyMedia } from "@/lib/quickReplyMedia";
+import { emitQuickReplyMedia, quickReplyMediaToFile } from "@/lib/quickReplyMedia";
 import { baileysRemoveQuickReply } from "@/lib/baileys";
 import { isWaAccountConnected } from "@/lib/accountConnection";
 import { addLibraryImage, editLibraryImage, listLibraryCategories, listLibraryImages, readLibraryImage, type LibraryImage } from "@/lib/imageLibrary";
@@ -61,15 +61,17 @@ function readCollapseState(): ShelfCollapseState {
   }
 }
 
-export function ComposerQuickShelf({ tabs, quickReplies, categories, chatId, canSendReply, onToggleTab, onInsertReply, onSendReply }: {
+export function ComposerQuickShelf({ tabs, quickReplies, categories, chatId, sendAccountId, canSendReply, onToggleTab, onInsertReply, onSendReply, onSendMedia }: {
   tabs: ComposerQuickAccessTab[];
   quickReplies: SettingsQuickReply[];
   categories: QuickReplyCategoryOption[];
   chatId?: string | null;
+  sendAccountId?: string | null;
   canSendReply: boolean;
   onToggleTab: (tab: ComposerQuickAccessTab) => void;
   onInsertReply: (reply: SettingsQuickReply) => void;
   onSendReply: (reply: SettingsQuickReply) => void;
+  onSendMedia: (file: File, kind: "image" | QuickMedia["kind"], caption?: string) => Promise<boolean>;
 }) {
   const { t } = useI18n();
   const hasImages = tabs.includes("images");
@@ -81,10 +83,14 @@ export function ComposerQuickShelf({ tabs, quickReplies, categories, chatId, can
   const [clipPlaybackFailed, setClipPlaybackFailed] = useState(false);
   const clipDialog = useRef<HTMLDialogElement>(null);
   const clipLoading = useRef(0);
-  const insertingMedia = useRef(false);
-  const [insertingClip, setInsertingClip] = useState(false);
-  const currentChat = useRef(chatId);
-  currentChat.current = chatId;
+  const mediaBusy = useRef(false);
+  const [busyClip, setBusyClip] = useState(false);
+  const currentTarget = useRef({ chatId, sendAccountId });
+  if (currentTarget.current.chatId !== chatId || currentTarget.current.sendAccountId !== sendAccountId) {
+    currentTarget.current = { chatId, sendAccountId };
+  }
+  const canSendMedia = useRef(canSendReply);
+  canSendMedia.current = canSendReply;
   const [imageCategories, setImageCategories] = useState<string[]>([]);
   const [loadingImages, setLoadingImages] = useState(false);
   const [imageError, setImageError] = useState("");
@@ -171,7 +177,10 @@ export function ComposerQuickShelf({ tabs, quickReplies, categories, chatId, can
     return () => { dialog?.close(); URL.revokeObjectURL(clipPreview.url); };
   }, [clipPreview]);
 
-  useEffect(() => () => { clipLoading.current++; }, []);
+  useEffect(() => () => {
+    clipLoading.current++;
+    currentTarget.current = { ...currentTarget.current };
+  }, []);
 
   async function openClip(item: QuickMedia) {
     const request = ++clipLoading.current;
@@ -184,26 +193,31 @@ export function ComposerQuickShelf({ tabs, quickReplies, categories, chatId, can
     } catch (error) { pushToast(String(error), "error"); }
   }
 
-  async function insertClip(item: QuickMedia) {
-    if (!chatId || !canSendReply || insertingMedia.current) return;
+  async function handleLibraryClip(item: QuickMedia, send: boolean) {
+    if (!chatId || !canSendReply || mediaBusy.current) return;
     if (exceedsAndroidLimit(item)) { pushToast(t("quickMedia.androidFileTooLarge"), "error"); return; }
-    insertingMedia.current = true;
-    setInsertingClip(true);
+    const target = currentTarget.current;
+    mediaBusy.current = true;
+    setBusyClip(true);
     try {
       const file = await readQuickMedia(item);
-      if (chatId !== currentChat.current) return;
+      if (target !== currentTarget.current || !canSendMedia.current) return;
       if (useAppStore.getState().settings?.sendChannel === "android_bridge" && file.size > ANDROID_MEDIA_MAX_BYTES) {
         pushToast(t("quickMedia.androidFileTooLarge"), "error");
         return;
       }
-      if (!emitQuickReplyMedia({ file, dataUrl: "", fileName: item.title, mimeType: item.mime, kind: item.kind, token: crypto.randomUUID(), target: "main", chatId })) {
-        pushToast(t("quickShelf.insertUnavailable"), "info");
-        return;
+      if (send) {
+        await onSendMedia(file, item.kind);
+      } else {
+        if (!emitQuickReplyMedia({ file, dataUrl: "", fileName: item.title, mimeType: item.mime, kind: item.kind, token: crypto.randomUUID(), target: "main", chatId })) {
+          pushToast(t("quickShelf.insertUnavailable"), "info");
+          return;
+        }
+        setClipPreview(null);
+        pushToast(t("quickShelf.mediaInserted"), "success");
       }
-      setClipPreview(null);
-      pushToast(t("quickShelf.mediaInserted"), "success");
     } catch (error) { pushToast(String(error), "error"); }
-    finally { insertingMedia.current = false; setInsertingClip(false); }
+    finally { mediaBusy.current = false; setBusyClip(false); }
   }
 
   useEffect(() => {
@@ -384,24 +398,35 @@ export function ComposerQuickShelf({ tabs, quickReplies, categories, chatId, can
     return () => { stopped = true; window.removeEventListener("wap:image-library", load); };
   }, [hasImages]);
 
-  const insertImage = async (image: LibraryImage) => {
-    if (!chatId || busyImageId || insertingMedia.current) return;
-    insertingMedia.current = true;
+  const handleLibraryImage = async (image: LibraryImage, send = false) => {
+    if (!chatId || mediaBusy.current || (send && !canSendReply)) return;
+    const target = currentTarget.current;
+    mediaBusy.current = true;
     setBusyImageId(image.id);
     try {
       const dataUrl = await readLibraryImage(image.id);
-      if (chatId !== currentChat.current) return;
+      if (target !== currentTarget.current || (send && !canSendMedia.current)) return;
       const fileName = image.title.includes(".") ? image.title : `${image.title}.${image.mime.split("/")[1] || "png"}`;
-      if (!emitQuickReplyMedia({ dataUrl, fileName, mimeType: image.mime, kind: "image", caption: image.caption || "", token: crypto.randomUUID(), target: "main", chatId })) {
-        pushToast(t("quickShelf.insertUnavailable"), "info");
-        return;
+      const media = { dataUrl, fileName, mimeType: image.mime, kind: "image" as const, caption: image.caption || "", token: crypto.randomUUID() };
+      if (send) {
+        const file = quickReplyMediaToFile(media);
+        if (!file) {
+          pushToast(t("settingsQuickReplies.mediaReadFailed"), "error");
+          return;
+        }
+        if (!await onSendMedia(file, "image", media.caption)) return;
+      } else {
+        if (!emitQuickReplyMedia({ ...media, target: "main", chatId })) {
+          pushToast(t("quickShelf.insertUnavailable"), "info");
+          return;
+        }
+        pushToast(t("quickShelf.mediaInserted"), "success");
       }
-      pushToast(t("quickShelf.mediaInserted"), "success");
       void editLibraryImage({ ...image, usedAt: Date.now() }).then(() => window.dispatchEvent(new Event("wap:image-library"))).catch(() => {});
     } catch (error) {
       pushToast(String(error), "error");
     } finally {
-      insertingMedia.current = false;
+      mediaBusy.current = false;
       setBusyImageId(null);
     }
   };
@@ -422,7 +447,7 @@ export function ComposerQuickShelf({ tabs, quickReplies, categories, chatId, can
     try {
       await editLibraryImage(image);
       window.dispatchEvent(new Event("wap:image-library"));
-      await insertImage(image);
+      await handleLibraryImage(image);
       setImagePreview(null);
     } catch (error) {
       setImageSaveError(String(error));
@@ -436,6 +461,8 @@ export function ComposerQuickShelf({ tabs, quickReplies, categories, chatId, can
     <button type="button" aria-label={t("quickLibrary.nextPage")} disabled={page + 1 === count} onClick={() => setPage(page + 1)} className="rounded p-1 hover:bg-zinc-800 disabled:opacity-40"><ChevronRight aria-hidden="true" className="h-3.5 w-3.5" /></button>
   </div>;
   if (!tabs.length) return null;
+
+  const mediaSendDisabled = !chatId || !canSendReply || busyClip || busyImageId !== null;
 
   return <div className="mb-1.5 flex max-h-[min(50dvh,36rem)] min-h-0 flex-col space-y-1 overflow-hidden rounded-lg border border-zinc-700/80 bg-zinc-950/90 p-2">
     {tabs.includes("quick-replies") && <section className="flex min-h-0 flex-1 flex-col">
@@ -552,7 +579,7 @@ export function ComposerQuickShelf({ tabs, quickReplies, categories, chatId, can
             <span className="absolute inset-x-0 bottom-0 truncate px-0.5 text-[10px] font-medium text-zinc-200">{image.title}</span>
             <span aria-hidden="true" className="absolute right-1.5 top-1.5 text-white opacity-0 drop-shadow group-hover:opacity-100 group-focus-within:opacity-100"><Pencil className="h-3 w-3" /></span>
           </button>
-          <button type="button" disabled={!chatId || busyImageId !== null || insertingClip} onClick={event => { if (event.detail <= 1) void insertImage(image); }} title={t("quickShelf.insertImageNamed", { title: image.title })} aria-label={t("quickShelf.insertImageNamed", { title: image.title })} className="absolute bottom-6 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-zinc-950/85 text-brand hover:bg-zinc-900 disabled:opacity-50"><Plus aria-hidden="true" className="h-3.5 w-3.5" /></button>
+          <button type="button" disabled={mediaSendDisabled} onClick={event => { if (event.detail <= 1) void handleLibraryImage(image, true); }} title={t("quickMedia.send", { title: image.title })} aria-label={t("quickMedia.send", { title: image.title })} className="absolute bottom-6 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-zinc-950/85 text-brand hover:bg-zinc-900 disabled:opacity-50"><Send aria-hidden="true" className="h-3.5 w-3.5" /></button>
         </article>)}
         {!!visibleAudio.length && <div className={stackAudio ? "grid shrink-0 auto-cols-max grid-flow-col grid-rows-2 gap-1.5 self-stretch" : "flex shrink-0 gap-1.5 self-start"}>
         {visibleAudio.map(item => <article key={item.id} className="flex w-36 shrink-0 items-center gap-1 rounded-md bg-zinc-800/60 p-1">
@@ -565,9 +592,9 @@ export function ComposerQuickShelf({ tabs, quickReplies, categories, chatId, can
               {item.duration !== undefined && <span className="block text-[10px] tabular-nums text-zinc-500">{formatClipDuration(item.duration)}</span>}
             </span>
           </button>
-          <button type="button" disabled={!chatId || !canSendReply || insertingClip || busyImageId !== null} onClick={event => { if (event.detail <= 1) void insertClip(item); }}
-            aria-label={t("quickMedia.insert", { title: item.title })} title={exceedsAndroidLimit(item) ? t("quickMedia.androidFileTooLarge") : t("quickMedia.insert", { title: item.title })}
-            className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-brand hover:bg-zinc-700 disabled:opacity-50"><Plus aria-hidden="true" className="h-3.5 w-3.5" /></button>
+          <button type="button" disabled={mediaSendDisabled} onClick={event => { if (event.detail <= 1) void handleLibraryClip(item, true); }}
+            aria-label={t("quickMedia.send", { title: item.title })} title={exceedsAndroidLimit(item) ? t("quickMedia.androidFileTooLarge") : t("quickMedia.send", { title: item.title })}
+            className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-brand hover:bg-zinc-700 disabled:opacity-50"><Send aria-hidden="true" className="h-3.5 w-3.5" /></button>
         </article>)}
         </div>}
         {visibleVideo.map(item => <article key={item.id} className="relative w-28 shrink-0 rounded-md bg-zinc-800/60">
@@ -577,9 +604,9 @@ export function ComposerQuickShelf({ tabs, quickReplies, categories, chatId, can
             {item.duration !== undefined && <span className="absolute right-1 top-1 rounded bg-black/65 px-1 text-[10px] text-white">{formatClipDuration(item.duration)}</span>}
             <span className="relative w-full truncate bg-zinc-900/85 px-1 py-0.5 text-[10px]">{item.title}</span>
           </button>
-          <button type="button" disabled={!chatId || !canSendReply || insertingClip || busyImageId !== null} onClick={event => { if (event.detail <= 1) void insertClip(item); }}
-            aria-label={t("quickMedia.insert", { title: item.title })} title={exceedsAndroidLimit(item) ? t("quickMedia.androidFileTooLarge") : t("quickMedia.insert", { title: item.title })}
-            className="absolute bottom-5 right-1 flex h-6 w-6 items-center justify-center rounded-full bg-zinc-950/85 text-brand disabled:opacity-50"><Plus aria-hidden="true" className="h-3.5 w-3.5" /></button>
+          <button type="button" disabled={mediaSendDisabled} onClick={event => { if (event.detail <= 1) void handleLibraryClip(item, true); }}
+            aria-label={t("quickMedia.send", { title: item.title })} title={exceedsAndroidLimit(item) ? t("quickMedia.androidFileTooLarge") : t("quickMedia.send", { title: item.title })}
+            className="absolute bottom-5 right-1 flex h-6 w-6 items-center justify-center rounded-full bg-zinc-950/85 text-brand hover:bg-zinc-900 disabled:opacity-50"><Send aria-hidden="true" className="h-3.5 w-3.5" /></button>
         </article>)}
       </div>}
     </section>}
@@ -599,7 +626,7 @@ export function ComposerQuickShelf({ tabs, quickReplies, categories, chatId, can
           if (!confirmClipDelete) { setConfirmClipDelete(true); return; }
           void removeQuickMedia(clipPreview.item.id).then(() => setClipPreview(null)).catch(error => pushToast(String(error), "error"));
         }}>{t(confirmClipDelete ? "common.confirm" : "common.delete")}</Button>
-        <Button size="sm" variant="primary" disabled={!chatId || !canSendReply || insertingClip || busyImageId !== null} onClick={() => void insertClip(clipPreview.item)}>
+        <Button size="sm" variant="primary" disabled={mediaSendDisabled} onClick={() => void handleLibraryClip(clipPreview.item, false)}>
           {t("quickMedia.insert", { title: clipPreview.item.title })}
         </Button>
       </footer>

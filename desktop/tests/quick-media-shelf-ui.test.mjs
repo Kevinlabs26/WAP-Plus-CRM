@@ -10,10 +10,10 @@ const mocks = {
   "react/jsx-runtime": "export const Fragment='fragment',jsx=(type,props)=>({type,props}),jsxs=jsx;",
   "lucide-react": "export const ChevronDown='icon',ChevronLeft='icon',ChevronRight='icon',MoreHorizontal='icon',Pencil='icon',Play='icon',Plus='icon',Send='icon',X='icon';",
   "@/i18n": "export const useI18n=()=>({t:(key,params)=>key+(params?.title?':'+params.title:'')});",
-  "@/lib/quickReplyMedia": "export const emitQuickReplyMedia=payload=>{globalThis.shelfFixture.inserted.push(payload);return true;};",
+  "@/lib/quickReplyMedia": "export { quickReplyMediaToFile } from '@/lib/quickReplyMedia.ts';export const emitQuickReplyMedia=payload=>{globalThis.shelfFixture.inserted.push(payload);return true;};",
   "@/lib/baileys": "export const baileysRemoveQuickReply=async()=>{};",
   "@/lib/accountConnection": "export const isWaAccountConnected=()=>true;",
-  "@/lib/imageLibrary": "export const readLibraryThumbnail=async()=>'';export const listLibraryImages=async()=>globalThis.shelfFixture.images,listLibraryCategories=async()=>['Folder A','Folder B'],addLibraryImage=async()=>{},editLibraryImage=async()=>{},readLibraryImage=async()=>'';",
+  "@/lib/imageLibrary": "export const readLibraryThumbnail=async()=>'';export const listLibraryImages=async()=>globalThis.shelfFixture.images,listLibraryCategories=async()=>['Folder A','Folder B'],addLibraryImage=async()=>{},editLibraryImage=async()=>{},readLibraryImage=()=>globalThis.shelfFixture.readImage();",
   "@/lib/bridge": "export const isTauri=()=>true;",
   "@/lib/quickReplySheetSync": "export const cancelQuickReplySheetSync=()=>{},removeQuickReplySheetRow=async()=>{},restoreQuickReplySheetRow=async()=>{},scheduleQuickReplySheetSync=()=>{};",
   "@/lib/googleSheetErrors": "export const sheetErrorHint=()=>'';",
@@ -41,19 +41,21 @@ function harness(component, props={}) {
   globalThis.window=new EventTarget();
   globalThis.localStorage={getItem:()=>null,setItem(){}};
   const clips=[{id:"audio",title:"Voice Meeting",kind:"audio",mime:"audio/ogg"},{id:"video",title:"Demo",kind:"video",mime:"video/mp4"}];
-  const images=[{id:"a",title:"First",category:"Folder A"},{id:"b",title:"Second",category:"Folder B"}];
-  const data=globalThis.shelfFixture={images,clips,inserted:[],deletions:[],
+  const images=[{id:"a",title:"First",category:"Folder A",mime:"image/png",caption:"Hello"},{id:"b",title:"Second",category:"Folder B",mime:"image/png"}];
+  const data=globalThis.shelfFixture={images,clips,inserted:[],sent:[],deletions:[],
+    readImage:async()=>"data:image/png;base64,AA==",
     store:{pushToast(){},requestConfirm:async()=>true}};
   globalThis.shelfHooks={
     state(value){const i=cursor++;if(!(i in cells))cells[i]=typeof value==="function"?value():value;return [cells[i],next=>{cells[i]=typeof next==="function"?next(cells[i]):next;}];},
     ref(value){const i=cursor++;return cells[i]??(cells[i]={current:value});},
     effect(fn){const i=cursor++;if(!(i in cells)){cells[i]=true;effects.push(fn);}},
   };
-  return { data, render(){cursor=0;const tree=nodes(component(props));for(const effect of effects.splice(0)){const cleanup=effect();if(cleanup)cleanups.push(cleanup);}return tree;},
+  const onSendMedia=async(file,kind,caption)=>{data.sent.push({file,kind,caption});return true;};
+  return { data, render(){cursor=0;const tree=nodes(component({onSendMedia,...props}));for(const effect of effects.splice(0)){const cleanup=effect();if(cleanup)cleanups.push(cleanup);}return tree;},
     close(){for(const cleanup of cleanups)cleanup();Object.assign(globalThis,previous);delete globalThis.shelfFixture;delete globalThis.shelfHooks;} };
 }
 
-test("All includes images from each category, and a double click while reading inserts a clip once", async () => {
+test("All includes images from each category, and a double click while reading sends a clip once", async () => {
   const h=harness(ComposerQuickShelf,{tabs:["images"],quickReplies:[],categories:[],chatId:"chat",canSendReply:true});
   let release, reads=0;
   h.data.read=()=>{reads++;return new Promise(resolve=>{release=resolve;});};
@@ -61,25 +63,53 @@ test("All includes images from each category, and a double click while reading i
     h.render();await new Promise(setImmediate);
     let tree=h.render();
     for(const title of ["First","Second"]) assert.ok(tree.some(node=>node.props["aria-label"]==="quickShelf.previewNamed:"+title));
-    const plus=tree.find(node=>node.props["aria-label"]==="quickMedia.insert:Voice Meeting");
-    plus.props.onClick({detail:1});plus.props.onClick({detail:1});
+    const send=tree.find(node=>node.props["aria-label"]==="quickMedia.send:Voice Meeting");
+    send.props.onClick({detail:1});send.props.onClick({detail:1});
     assert.equal(reads,1);
-    assert.equal(h.render().find(node=>node.props["aria-label"]==="quickMedia.insert:Voice Meeting").props.disabled,true);
+    assert.equal(h.render().find(node=>node.props["aria-label"]==="quickMedia.send:Voice Meeting").props.disabled,true);
     release(new File(["audio"],"voice.ogg",{type:"audio/ogg"}));
     await new Promise(setImmediate);
-    plus.props.onClick({detail:2});
+    send.props.onClick({detail:2});
     assert.equal(reads,1);
-    assert.equal(h.data.inserted.length,1);
-    assert.equal(h.data.inserted[0].chatId,"chat");
+    assert.equal(h.data.inserted.length,0);
+    assert.equal(h.data.sent.length,1);
+    assert.equal(h.data.sent[0].kind,"audio");
+    assert.equal(h.data.sent[0].file.name,"voice.ogg");
     tree=h.render();
     tree.find(node=>node.props["aria-pressed"]===false && Array.isArray(node.props.children) && node.props.children.includes("Folder B")).props.onClick();
     assert.ok(h.render().some(node=>node.props["aria-label"]==="quickShelf.previewNamed:Second"));
     assert.ok(!h.render().some(node=>node.props["aria-label"]==="quickShelf.previewNamed:First"));
-    assert.ok(!h.render().some(node=>node.props["aria-label"]==="quickMedia.insert:Voice Meeting"));
+    assert.ok(!h.render().some(node=>node.props["aria-label"]==="quickMedia.send:Voice Meeting"));
     h.render().find(node=>node.props.children==="quickMedia.all").props.onClick();
     assert.ok(h.render().some(node=>node.props["aria-label"]==="quickShelf.previewNamed:First"));
-    assert.ok(h.render().some(node=>node.props["aria-label"]==="quickMedia.insert:Voice Meeting"));
+    assert.ok(h.render().some(node=>node.props["aria-label"]==="quickMedia.send:Voice Meeting"));
   } finally {h.close();}
+});
+
+test("an image sends with its saved caption and a pending read stops after switching accounts", async () => {
+  const props = { tabs: ["images"], quickReplies: [], categories: [], chatId: "chat", sendAccountId: "first", canSendReply: true };
+  const h = harness(ComposerQuickShelf, props);
+  const send = () => h.render().find(node => node.props["aria-label"] === "quickMedia.send:First").props.onClick({ detail: 1 });
+  try {
+    h.render();
+    await new Promise(setImmediate);
+    send();
+    await new Promise(setImmediate);
+    assert.equal(h.data.sent.length, 1);
+    assert.equal(h.data.sent[0].file.name, "First.png");
+    assert.equal(h.data.sent[0].kind, "image");
+    assert.equal(h.data.sent[0].caption, "Hello");
+    assert.equal(h.data.inserted.length, 0);
+
+    let release;
+    h.data.readImage = () => new Promise(resolve => { release = resolve; });
+    send();
+    props.sendAccountId = "second";
+    h.render();
+    release("data:image/png;base64,AA==");
+    await new Promise(setImmediate);
+    assert.equal(h.data.sent.length, 1);
+  } finally { h.close(); }
 });
 
 test("media management can search, select matching results and confirm a bulk delete", async () => {
@@ -101,7 +131,7 @@ test("media management can search, select matching results and confirm a bulk de
   } finally {h.close();}
 });
 
-test("Android warns before staging oversized media, including shelves saved before sizes were indexed", async () => {
+test("Android warns before sending oversized media, including shelves saved before sizes were indexed", async () => {
   const h=harness(ComposerQuickShelf,{tabs:["images"],quickReplies:[],categories:[],chatId:"chat",canSendReply:true});
   const bytes=15*1024*1024;
   h.data.clips=[{id:"new",title:"New",kind:"video",size:bytes},{id:"legacy",title:"Legacy",kind:"video"}];
@@ -112,12 +142,12 @@ test("Android warns before staging oversized media, including shelves saved befo
   h.data.read=async()=>{reads++;return {size:bytes};};
   try {
     h.render();await new Promise(setImmediate);
-    const insert=title=>h.render().find(node=>node.props["aria-label"]===`quickMedia.insert:${title}`).props.onClick({detail:1});
-    insert("New");
+    const send=title=>h.render().find(node=>node.props["aria-label"]===`quickMedia.send:${title}`).props.onClick({detail:1});
+    send("New");
     assert.equal(reads,0);
-    insert("Legacy");await new Promise(setImmediate);
+    send("Legacy");await new Promise(setImmediate);
     assert.equal(reads,1);
-    assert.equal(h.data.inserted.length,0);
+    assert.equal(h.data.sent.length,0);
     assert.deepEqual(notices,["quickMedia.androidFileTooLarge","quickMedia.androidFileTooLarge"]);
   } finally {h.close();}
 });

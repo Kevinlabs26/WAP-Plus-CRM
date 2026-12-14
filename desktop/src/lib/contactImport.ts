@@ -10,6 +10,7 @@ import {
   type ImportRowStatus,
 } from "./contactImportTypes.ts";
 import {
+  applyExistingContactMatch,
   buildExistingPhoneMatchMap,
   detectDelimiter,
   isPlaceholderContactName,
@@ -105,7 +106,7 @@ function evaluateImportDataRows(
   startLineIndex: number,
   delimiter: string,
   fieldToIndex: Partial<Record<keyof ImportContactInput, number>>,
-  existingByPhone: Map<string, ExistingPhoneMatch>
+  existingByPhone: ReadonlyMap<string, ExistingPhoneMatch>
 ): ImportRowResult[] {
   const seenPhonesInBatch = new Set<string>();
   const evaluatedRows: ImportRowResult[] = [];
@@ -139,22 +140,10 @@ function evaluateImportDataRows(
       continue;
     }
     seenPhonesInBatch.add(parsedInput.phone);
-    const existingMatch = existingByPhone.get(parsedInput.phone);
-    if (existingMatch) {
-      evaluatedRows.push({
-        line: lineNumber,
-        status: "skip_dup",
-        reason: "手机号已存在",
-        input: parsedInput,
-        duplicateSource: "existing_account",
-        existingContactId: existingMatch.primaryContactId || undefined,
-        existingContactIds: existingMatch.allContactIds,
-        existingContactName: existingMatch.displayName || undefined,
-        existingContactHasHumanName: existingMatch.hasHumanName,
-      });
-      continue;
-    }
-    evaluatedRows.push({ line: lineNumber, status: "ready", input: parsedInput });
+    evaluatedRows.push(applyExistingContactMatch(
+      { line: lineNumber, status: "ready", input: parsedInput },
+      existingByPhone.get(parsedInput.phone)
+    ));
   }
   return evaluatedRows;
 }
@@ -162,7 +151,7 @@ function evaluateImportDataRows(
 /** Parse pasted spreadsheet cells or CSV text into validated import rows with duplicate diagnostics. */
 export function parseContactsImport(
   rawText: string,
-  existingContacts: Partial<Contact>[],
+  existingContacts: readonly Partial<Contact>[] | ReadonlyMap<string, ExistingPhoneMatch>,
   options?: { hasHeader?: boolean }
 ): ContactImportResult {
   const nonEmptyLines = String(rawText || "")
@@ -200,7 +189,7 @@ export function parseContactsImport(
     };
   }
 
-  const existingByPhone = buildExistingPhoneMatchMap(existingContacts);
+  const existingByPhone = "get" in existingContacts ? existingContacts : buildExistingPhoneMatchMap(existingContacts);
   const evaluatedRows = evaluateImportDataRows(
     nonEmptyLines,
     startLineIndex,

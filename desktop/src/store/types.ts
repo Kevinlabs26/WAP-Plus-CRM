@@ -425,7 +425,7 @@ export interface AppState extends PersistSlice {
   secretSaveStatus: "idle" | "saving" | "failed";
   retrySecretSave: () => Promise<boolean>;
   deleteSalesStage: (stageId: SalesStage, targetId: SalesStage) => boolean;
-  createChatFolder: (name: string, parentId?: string | null) => string | null;
+  createChatFolder: (name: string, parentId?: string | null, openedView?: import("@/types/account").AccountViewMode) => string | null;
   renameChatFolder: (folderId: string, name: string) => void;
   deleteChatFolder: (folderId: string) => void;
   clearChatFolder: (folderId: string) => void;
@@ -433,7 +433,7 @@ export interface AppState extends PersistSlice {
   moveChatFolderToParent: (folderId: string, parentId: string) => boolean;
   reorderChatFolder: (folderId: string, targetFolderId: string, after?: boolean) => void;
   /** 主归属移入分组（从其它组移除）；folderId=null 则回未分组 */
-  moveChatToFolder: (chatId: string, folderId: string | null, options?: { removeClones?: boolean; deferPersist?: boolean }) => void;
+  moveChatToFolder: (chatId: string, folderId: string | null, options?: { removeClones?: boolean; deferPersist?: boolean }) => boolean;
   removeChatFromFolder: (chatId: string, folderId: string) => boolean;
   moveChatsToFolders: (assignments: { chatId: string; folderId: string }[]) => number;
   /** 分身到另一分组（主归属不变） */
@@ -446,7 +446,7 @@ export interface AppState extends PersistSlice {
   ) => { matched: number; created: number; skipped: number };
   openContactWorkspace: (
     contactId: string,
-    opts?: { focusMessageId?: string; prefillDraft?: string }
+    opts?: import("./contactWorkspaceActions").OpenContactWorkspaceOptions
   ) => void;
   recomputeStats: () => void;
   exportBackup: (includeMedia?: boolean) => Promise<void>;

@@ -70,6 +70,7 @@ export function AccountSwitcherMenu({
       pruneGhostDefaultAccounts(settings.waAccounts || [], {
         preferKeepId:
           settings.liveBaileysAccountId || settings.activeAccountId || undefined,
+        folders: settings.chatFolders,
       })
     )
   );

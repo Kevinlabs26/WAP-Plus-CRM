@@ -434,7 +434,7 @@ test("incoming lead date headers expose batch ids and hide collapsed dates", asy
   );
 });
 
-test("all-account contacts keep one folder assignment across accounts", async () => {
+test("all-account contacts merge in shared folders and stay separate in account folders", async () => {
   const built = buildSync({
     entryPoints: [join(dir, "../src/components/layout/buildSidebarItems.ts")],
     bundle: true,
@@ -447,7 +447,7 @@ test("all-account contacts keep one folder assignment across accounts", async ()
   const folderMod = await import(
     `data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString("base64")}`
   );
-  const items = folderMod.buildSidebarItems({
+  const args = {
     listTab: "chats",
     archivedCount: 0,
     showArchived: false,
@@ -468,13 +468,42 @@ test("all-account contacts keep one folder assignment across accounts", async ()
     ungroupedCollapsed: false,
     query: "",
     folderDisplayName: (folder) => folder.name,
-  });
+  };
+  const items = folderMod.buildSidebarItems(args);
 
   const chats = items.filter((item) => item.kind === "chat");
   assert.equal(chats.length, 1);
   assert.equal(chats[0].folderId, "folder-a");
   assert.deepEqual(chats[0].memberChatIds, ["chat-a", "chat-b"]);
   assert.equal(chats[0].accountCount, 2);
+
+  const accountFolders = args.chatFolders.map((folder, index) => ({
+    ...folder,
+    scope: { type: "account", accountId: args.filteredChats[index].accountId },
+  }));
+  const accountRows = folderMod.buildSidebarItems({ ...args, chatFolders: accountFolders })
+    .filter((item) => item.kind === "chat");
+  assert.deepEqual(accountRows.map((item) => [item.folderId, item.chat.id, item.memberChatIds]), [
+    ["folder-a", "chat-a", ["chat-a"]],
+    ["folder-b", "chat-b", ["chat-b"]],
+  ]);
+  const oneFiled = folderMod.buildSidebarItems({ ...args, chatFolders: accountFolders.slice(0, 1) })
+    .filter((item) => item.kind === "chat");
+  assert.deepEqual(oneFiled.map((item) => [item.folderId, item.chat.id]), [
+    ["folder-a", "chat-a"],
+    [null, "chat-b"],
+  ]);
+  const mixedLegacyFolder = { ...accountFolders[0], chatIds: ["chat-a", "chat-b"] };
+  const mixedLegacyRows = folderMod.buildSidebarItems({
+    ...args,
+    chatFolders: [mixedLegacyFolder],
+    chatFolderClones: [{ id: "foreign-copy", folderId: "folder-a", sourceChatId: "chat-b" }],
+  }).filter((item) => item.kind === "chat");
+  assert.deepEqual(mixedLegacyRows.map((item) => [item.folderId, item.chat.id]), [
+    ["folder-a", "chat-a"],
+    [null, "chat-b"],
+  ]);
+  assert.deepEqual(mixedLegacyFolder.chatIds, ["chat-a", "chat-b"]);
 });
 
 test("group filters keep private chats and search results discoverable", () => {

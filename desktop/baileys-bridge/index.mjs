@@ -45,10 +45,12 @@ function installShutdownHooks(disposeFn) {
 
 if (poolMode) {
   delete process.env.WAP_SYNC_KEY_HEX;
+  const authRoot = String(process.env.WAP_BAILEYS_AUTH_ROOT || "").trim();
   const poolHost = await startMultiSessionServer({
     port,
     token,
     logger,
+    authRoot,
     createSession: ({ accountId, authDir, spoolKeyHex }) =>
       createAccountSession({
         accountId,

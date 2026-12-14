@@ -179,7 +179,8 @@ export function attachRealtimeSocketHandlers(sock, ctx) {
     });
   });
 
-  // Delivery and read acknowledgements: server acks come from messages.update, recipient receipts via CB:receipt.
+  // Use messages.update for server ACKs. Keep recipient ACKs on CB:receipt,
+  // where sender/read-self can be excluded before publishing delivery state.
   sock.ev.on("messages.update", (updates) => {
     if (!Array.isArray(updates) || !updates.length) return;
     const ackItems = [];

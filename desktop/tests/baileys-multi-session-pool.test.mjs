@@ -244,3 +244,58 @@ test("real createAccountSession instances keep encrypted spools and contacts iso
   assert.equal(eventsBeta.status, 200);
   assert.equal(eventsBeta.json.events.length, 0);
 });
+
+test("multi-session server confines session authDir to configured authRoot and rejects traversal", async (t) => {
+  const authRoot = mkdtempSync(join(tmpdir(), "wap-pool-auth-root-"));
+  t.after(() => rmSync(authRoot, { recursive: true, force: true }));
+
+  const poolServer = await startMultiSessionServer({
+    port: 0,
+    token: TOKEN,
+    authRoot,
+    createSession: async ({ accountId, authDir }) => ({
+      accountId,
+      authDir,
+      async connect() {},
+      async dispose() {},
+      getHttpDeps: () => ({ token: TOKEN, accountId }),
+    }),
+  });
+  t.after(async () => {
+    await poolServer.disposeAll();
+    poolServer.server.close();
+  });
+
+  const baseUrl = `http://127.0.0.1:${poolServer.port}`;
+  const validKeyHex = randomBytes(32).toString("hex");
+
+  const validResponse = await httpJson(`${baseUrl}/_host/sessions/ensure`, {
+    method: "POST",
+    headers: { "X-Wap-Token": TOKEN },
+    body: {
+      accountId: "wa-a",
+      authDir: join(authRoot, "wa-a"),
+      spoolKeyHex: validKeyHex,
+    },
+  });
+  assert.equal(validResponse.status, 200);
+
+  for (const unsafeAuthDir of [
+    join(authRoot, "wa-b"),
+    join(authRoot, "..", "escape"),
+    join(tmpdir(), "outside-auth-root"),
+    `${join(authRoot, "wa-a")}\0evil`,
+    "relative/wa-a",
+  ]) {
+    const rejected = await httpJson(`${baseUrl}/_host/sessions/ensure`, {
+      method: "POST",
+      headers: { "X-Wap-Token": TOKEN },
+      body: {
+        accountId: "wa-a",
+        authDir: unsafeAuthDir,
+        spoolKeyHex: validKeyHex,
+      },
+    });
+    assert.equal(rejected.status, 400, `expected 400 for authDir=${unsafeAuthDir}`);
+  }
+});

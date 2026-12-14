@@ -15,7 +15,7 @@ export function SettingsConnectionPanel() {
   const liveConnection = useAppStore((state) => state.baileysUi.connection);
   const accountId = settings.liveBaileysAccountId || settings.activeAccountId;
   const accounts = ensureAccounts(
-    pruneGhostDefaultAccounts(settings.waAccounts || [], { preferKeepId: accountId || undefined })
+    pruneGhostDefaultAccounts(settings.waAccounts || [], { preferKeepId: accountId || undefined, folders: settings.chatFolders })
   );
   const accountIndex = accounts.findIndex((account) => account.id === accountId);
   const account = accounts[accountIndex];

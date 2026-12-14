@@ -1,63 +1,82 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { setImmediate } from "node:timers/promises";
 import test from "node:test";
-import { continueOfflineCatchup } from "../baileys-bridge/offlineCatchup.mjs";
+import { runInNewContext } from "node:vm";
 
-const preview = count => ({ tag: "ib", attrs: {}, content: [{ tag: "offline_preview", attrs: { count } }] });
-const frame = { tag: "message", attrs: { offline: "1" } };
+const require = createRequire(import.meta.url);
+const source = readFileSync(require.resolve("baileys/lib/Socket/socket.js"), "utf8");
+const start = source.indexOf("    const requestOfflineBatch =");
+const end = source.indexOf("    // update credentials when required", start);
+assert.ok(start >= 0 && end > start);
+assert.match(source, /noteOfflineStanza\(frame\);/);
 
-function start(t) {
-  t.mock.timers.enable({ apis: ["setInterval"] });
+function offlineSocket() {
   const ws = new EventEmitter();
   ws.isOpen = true;
   const sent = [];
-  const logged = [];
-  let canReceive = true;
-  let close;
-  continueOfflineCatchup({
-    ws,
-    async sendNode(node) { sent.push(node); },
-    registerSocketEndHandler(handler) { close = handler; },
-  }, () => canReceive, { warn: (...args) => logged.push(args) });
+  const timers = new Map();
+  const updates = [];
+  let nextTimer = 0;
+  let failNext = false;
+  const observe = runInNewContext(`
+    let offlineCatchUpActive = false, offlineStanzasSinceRequest = 0, offlineBatchTimer;
+    ${source.slice(start, end)}
+    noteOfflineStanza;
+  `, {
+    autoConnect: false, closed: false, OFFLINE_BATCH_SIZE: 100, OFFLINE_BATCH_DEBOUNCE_MS: 1,
+    ws, getBinaryNodeChild: (node, tag) => node.content?.find(child => child.tag === tag),
+    logger: { info() {}, warn() {}, trace() {}, debug() {} },
+    ev: { emit: (name, value) => updates.push([name, value.receivedPendingNotifications]) },
+    async sendNode(node) {
+      if (failNext) {
+        failNext = false;
+        throw new Error("temporary send failure");
+      }
+      sent.push(Number(node.content[0].attrs.count));
+    },
+    setTimeout: fn => { timers.set(++nextTimer, fn); return nextTimer; },
+    clearTimeout: id => timers.delete(id),
+  });
   return {
-    ws, sent, logged,
-    close: () => close(),
-    setCanReceive: value => { canReceive = value; },
-    async tick() { t.mock.timers.tick(10_000); await Promise.resolve(); },
+    ws, sent, timers, updates,
+    failNext: () => { failNext = true; },
+    receiveBatch() { for (let i = 0; i < 100; i++) observe({ attrs: { offline: "1" } }); },
+    async tick() {
+      for (const [id, callback] of [...timers]) {
+        timers.delete(id);
+        callback();
+      }
+      await setImmediate();
+    },
   };
 }
 
-test("requests the next offline batch on open connections, pauses for storage and stops at completion", async t => {
-  const { ws, sent, logged, tick, setCanReceive } = start(t);
-  ws.emit("CB:ib,,offline_preview", preview("258"));
-  assert.equal(sent.length, 0, "Baileys owns the first request");
-  for (let i = 0; i < 100; i++) ws.emit("frame", frame);
-  setCanReceive(false);
-  await tick();
-  assert.equal(sent.length, 0);
-  setCanReceive(true);
-  await tick();
-  assert.deepEqual(sent, [{ tag: "ib", attrs: {}, content: [{ tag: "offline_batch", attrs: { count: "100" } }] }]);
-  ws.emit("CB:ib,,offline");
-  assert.equal(ws.listenerCount("frame"), 0);
-  await tick();
-  assert.equal(sent.length, 1);
-  assert.deepEqual(logged[0][0], { frames: 100, requests: 1 });
+test("7.2.1 requests successive offline batches and stops as soon as the backlog ends", async () => {
+  const socket = offlineSocket();
+  socket.ws.emit("CB:ib,,offline_preview", { content: [{ tag: "offline_preview", attrs: { count: "260" } }] });
+  for (let i = 0; i < 2; i++) {
+    socket.receiveBatch();
+    assert.equal(socket.timers.size, 1);
+    await socket.tick();
+  }
+  socket.receiveBatch();
+  socket.ws.emit("CB:ib,,offline", { content: [{ tag: "offline", attrs: { count: "260" } }] });
+  await socket.tick();
+  assert.deepEqual(socket.sent, [100, 100, 100]);
+  assert.deepEqual(socket.updates, [["connection.update", true]]);
 });
 
-test("limits retries without progress, resumes on new offline items, and cleans up on socket end", async t => {
-  const { ws, sent, tick, close } = start(t);
-  ws.emit("CB:ib,,offline_preview", preview("0"));
-  await tick();
-  assert.equal(sent.length, 0);
-  ws.emit("CB:ib,,offline_preview", preview("111"));
-  for (let i = 0; i < 6; i++) await tick();
-  assert.equal(sent.length, 3);
-  ws.emit("frame", frame);
-  await tick();
-  assert.equal(sent.length, 4);
-  close();
-  await tick();
-  assert.equal(ws.listenerCount("frame"), 0);
-  assert.equal(sent.length, 4);
+test("7.2.1 retries a failed offline request without a second BridgeCRM request loop", async () => {
+  const socket = offlineSocket();
+  socket.failNext();
+  socket.ws.emit("CB:ib,,offline_preview", {});
+  await setImmediate();
+  assert.deepEqual(socket.sent, []);
+  await socket.tick();
+  assert.deepEqual(socket.sent, [100]);
+  await socket.tick();
+  assert.deepEqual(socket.sent, [100]);
 });

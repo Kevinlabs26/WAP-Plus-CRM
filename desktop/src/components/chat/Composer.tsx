@@ -108,7 +108,7 @@ type Props = {
   onSendQuickReply: (reply: AppSettings["quickReplies"][number], body: string) => boolean | void | Promise<boolean | void>;
   /** ↑ 空输入框时编辑最近一条自己发送的文字消息。 */
   onEditLatest?: () => boolean;
-  onSendImage: (file: File, caption?: string) => boolean | Promise<boolean>;
+  onSendImage: (file: File, caption?: string, preserveDraft?: boolean) => boolean | Promise<boolean>;
   onSendAudio: (file: File, caption?: string) => boolean | Promise<boolean>;
   onSendSticker: (file: File) => boolean | Promise<boolean>;
   onSendGif: (file: File, caption?: string) => boolean | Promise<boolean>;
@@ -117,7 +117,7 @@ type Props = {
   favoriteStickers: string[];
   onImportStickerFiles: (files: File[]) => Promise<void>;
   onRemoveFavoriteSticker: (dataUrl: string) => void;
-  onSendFile: (file: File, caption?: string) => boolean | Promise<boolean>;
+  onSendFile: (file: File, caption?: string, preserveDraft?: boolean) => boolean | Promise<boolean>;
   onOpenContactPicker: () => void;
   onBeginVoice: () => void | Promise<void>;
   readVoiceLevel: () => number;
@@ -1040,6 +1040,18 @@ function ComposerInner({
     }
   };
 
+  const sendLibraryMedia = async (file: File, kind: "image" | "audio" | "video", caption = "") => {
+    if (quickReplySendLockRef.current || useAppStore.getState().selectedChatId !== resetKey) return false;
+    quickReplySendLockRef.current = true;
+    try {
+      if (kind === "image") return await onSendImage(file, caption, true);
+      if (kind === "audio") return await onSendAudio(file, caption);
+      return await onSendFile(file, caption, true);
+    } finally {
+      quickReplySendLockRef.current = false;
+    }
+  };
+
   return (
     <div
       ref={containerRef}
@@ -1130,10 +1142,10 @@ function ComposerInner({
           if (f) stageMedia([f], "gif");
         }}
       />
-      <ComposerQuickShelf tabs={settingsUi.composerQuickAccessTabs || []} quickReplies={settingsUi.quickReplies} categories={composerCategories} chatId={resetKey} canSendReply={!sending && !recording && !inputLocked && !editingId && mediaSendingIndex < 0} onToggleTab={tab => {
+      <ComposerQuickShelf tabs={settingsUi.composerQuickAccessTabs || []} quickReplies={settingsUi.quickReplies} categories={composerCategories} chatId={resetKey} sendAccountId={sendAccountId} canSendReply={!sending && !recording && !inputLocked && !editingId && mediaSendingIndex < 0} onToggleTab={tab => {
         const tabs = useAppStore.getState().settings.composerQuickAccessTabs || [];
         useAppStore.getState().updateSettings({ composerQuickAccessTabs: tabs.includes(tab) ? tabs.filter(item => item !== tab) : [...tabs, tab] });
-      }} onInsertReply={insertComposerQuickReply} onSendReply={sendComposerQuickReply} />
+      }} onInsertReply={insertComposerQuickReply} onSendReply={sendComposerQuickReply} onSendMedia={sendLibraryMedia} />
       {pendingMedia.length > 0 && (
         <MediaSendPreview
           items={pendingMedia}

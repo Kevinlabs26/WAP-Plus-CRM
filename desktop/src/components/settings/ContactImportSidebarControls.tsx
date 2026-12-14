@@ -29,6 +29,16 @@ type SidebarProps = {
   isBaileysChannel: boolean;
   waAccounts: WaAccount[];
   connectedAccountIds: string[];
+  distribute: boolean;
+  onChangeDistribute: (enabled: boolean) => void;
+  distributionIds: string[];
+  onChangeDistributionIds: (ids: string[]) => void;
+  distributionCounts?: ReadonlyMap<string, number>;
+  distributionLimits: ReadonlyMap<string, number>;
+  pendingDistributionCount: number;
+  overLimitCount: number;
+  onChangeDistributionLimit: (accountId: string, limit?: number) => void;
+  canSyncCloud: boolean;
   selectedAccountId: string;
   onChangeAccountId: (accountId: string) => void;
   saveToWhatsappCloud: boolean;
@@ -50,11 +60,6 @@ type SidebarProps = {
 export function ContactImportSidebarControls(props: SidebarProps) {
   const { t } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const canSyncWhatsappCloud =
-    props.isBaileysChannel &&
-    Boolean(props.selectedAccountId) &&
-    props.connectedAccountIds.includes(props.selectedAccountId);
-
   return (
     <aside className="min-h-0 overflow-y-auto border-r border-zinc-800 p-4">
       <div className="flex rounded-lg border border-zinc-800 bg-zinc-950/40 p-0.5">
@@ -158,7 +163,87 @@ export function ContactImportSidebarControls(props: SidebarProps) {
 
       {props.isBaileysChannel && props.waAccounts.length > 0 && (
         <div className="mt-4 border-t border-zinc-800 pt-4">
-          <label className="block text-[10px] text-zinc-500">
+          {(props.waAccounts.length > 1 || props.distribute) && (
+            <label className="mb-2 block text-[10px] text-zinc-500">
+              {t("contactImport.allocationMode")}
+              <select
+                value={props.distribute ? "distribute" : "single"}
+                onChange={event => props.onChangeDistribute(event.target.value === "distribute")}
+                className="ui-control mt-1 h-8 w-full px-2.5 text-[11px]"
+              >
+                <option value="single">{t("contactImport.singleAccount")}</option>
+                <option value="distribute">{t("contactImport.distributeAccounts")}</option>
+              </select>
+            </label>
+          )}
+          {props.distribute ? (
+            <div>
+              <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500">
+                <span>{t("contactImport.distributionTargets")}</span>
+                <button type="button" className="shrink-0 text-brand hover:underline"
+                  onClick={() => props.onChangeDistributionIds(props.waAccounts.map(account => account.id))}>
+                  {t("contactImport.selectAllAccounts")}
+                </button>
+              </div>
+              <div className="mt-1 max-h-52 overflow-y-auto rounded-lg border border-zinc-800">
+                <div className="sticky top-0 z-10 flex items-center justify-end gap-2 border-b border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[10px] text-zinc-500">
+                  <span className="w-16 text-center">{t("contactImport.distributionLimit")}</span>
+                  <span className="w-14 text-center">{t("contactImport.distributionAssigned")}</span>
+                </div>
+                {props.waAccounts.map((account, index) => {
+                  const checked = props.distributionIds.includes(account.id);
+                  const online = props.connectedAccountIds.includes(account.id);
+                  const count = props.distributionCounts?.get(account.id) ?? 0;
+                  const limit = props.distributionLimits.get(account.id);
+                  const overLimit = checked && limit !== undefined && count > limit;
+                  const accountName = formatAccountDisplay({ ...account, index1: index + 1 });
+                  return (
+                    <div key={account.id} className="flex items-center gap-2 px-2 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800/50">
+                      <label className="flex min-w-0 flex-1 items-center gap-2">
+                        <input type="checkbox" checked={checked}
+                          onChange={event => props.onChangeDistributionIds(event.target.checked
+                            ? [...props.distributionIds, account.id]
+                            : props.distributionIds.filter(id => id !== account.id))}
+                        />
+                        <span className="min-w-0 truncate" title={accountName}>{accountName}</span>
+                      </label>
+                      <span className="shrink-0 text-[10px] text-zinc-500">{t(online ? "common.connected" : "common.offline")}</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        aria-label={t("contactImport.distributionAccountLimit", { account: accountName })}
+                        aria-invalid={overLimit}
+                        disabled={!checked}
+                        placeholder={t("contactImport.distributionAuto")}
+                        value={limit ?? ""}
+                        onChange={event => {
+                          const input = event.target.value.trim();
+                          if (!input) props.onChangeDistributionLimit(account.id);
+                          else if (/^\d+$/.test(input) && Number.isSafeInteger(Number(input))) {
+                            props.onChangeDistributionLimit(account.id, Number(input));
+                          }
+                        }}
+                        className={cn("ui-control h-7 w-16 shrink-0 px-1 text-center text-[11px] tabular-nums disabled:opacity-40",
+                          overLimit && "ring-1 ring-amber-500")}
+                      />
+                      <span className={cn("w-14 shrink-0 text-center font-medium tabular-nums", overLimit ? "text-amber-500" : "text-brand")}>
+                        {checked ? t("contactImport.accountCount", { count }) : "—"}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="mt-1.5 text-[10px] leading-relaxed text-zinc-500">
+                {t(props.distributionIds.length ? "contactImport.distributionHint" : "contactImport.distributionSelect")}
+              </p>
+              {props.distributionIds.length > 0 && (props.pendingDistributionCount > 0 || props.overLimitCount > 0) && (
+                <div role="alert" className="mt-1.5 space-y-1 text-[11px] text-amber-500">
+                  {props.pendingDistributionCount > 0 && <p>{t("contactImport.distributionPending", { count: props.pendingDistributionCount })}</p>}
+                  {props.overLimitCount > 0 && <p>{t("contactImport.distributionOverLimit", { count: props.overLimitCount })}</p>}
+                </div>
+              )}
+            </div>
+          ) : <label className="block text-[10px] text-zinc-500">
             {t("contactManage.target")}
             <select
               value={props.selectedAccountId}
@@ -176,19 +261,19 @@ export function ContactImportSidebarControls(props: SidebarProps) {
                 );
               })}
             </select>
-          </label>
+          </label>}
           <label className="mt-3 flex items-start gap-2 text-[11px] text-zinc-300">
             <input
               type="checkbox"
               className="mt-0.5"
               checked={props.saveToWhatsappCloud}
-              disabled={!props.saveToWhatsappCloud && !canSyncWhatsappCloud}
+              disabled={!props.saveToWhatsappCloud && !props.canSyncCloud}
               onChange={(event) => props.onChangeSaveToWhatsappCloud(event.target.checked)}
             />
             <span>
               {t("contactImport.saveCloud")}
               <span className="mt-0.5 block text-[10px] leading-relaxed text-zinc-500">
-                {t("contactImport.saveCloudHint")}
+                {t(props.distribute && !props.canSyncCloud ? "contactImport.distributionCloudOffline" : "contactImport.saveCloudHint")}
               </span>
             </span>
           </label>

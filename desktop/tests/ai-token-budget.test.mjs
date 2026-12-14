@@ -13,10 +13,6 @@ const openAiSuggest = await readFile(
   new URL("../src/lib/aiOpenAiSuggest.ts", import.meta.url),
   "utf8"
 );
-const ollamaSuggest = await readFile(
-  new URL("../src/lib/aiOllamaSuggest.ts", import.meta.url),
-  "utf8"
-);
 const customerCard = await readFile(
   new URL("../src/lib/aiCustomerCard.ts", import.meta.url),
   "utf8"
@@ -32,10 +28,6 @@ assert.match(
 assert.equal(
   [...openAiSuggest.matchAll(/signal: .*AbortSignal\.timeout\(60_000\)/g)].length,
   2
-);
-assert.match(
-  ollamaSuggest,
-  /async function requestOllamaReply\([\s\S]*?const timeout = AbortSignal\.timeout\(timeoutMs \?\? 60_000\);[\s\S]*?for \(;;\)/
 );
 assert.equal(
   [...customerCard.matchAll(/signal: [^\n]*AbortSignal\.timeout\(60_000\)/g)].length,

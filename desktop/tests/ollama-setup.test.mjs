@@ -27,6 +27,49 @@ test('older WebKit can combine Ollama cancellation with its request timeout', as
   assert.equal(fetch.mock.callCount(), 1);
 });
 
+test('local generation distinguishes timeout from other failure and keeps the model error detail', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    throw new DOMException('The operation timed out', 'TimeoutError');
+  });
+  const settings = { aiProvider: 'ollama', aiModel: RECOMMENDED_OLLAMA_MODEL, ollamaUrl: url, uiLanguage: 'zh-CN' };
+  const generate = () => generateSuggestions(undefined, [], settings, { count: 1 });
+
+  for (const timeout of [
+    () => { throw new DOMException('The operation timed out', 'TimeoutError'); },
+    () => { throw 'Ollama request timed out'; },
+    () => new Response(null, { status: 504 }),
+  ]) {
+    fetch.mock.mockImplementation(timeout);
+    const result = await generate();
+    assert.equal(result.fallback, true);
+    assert.equal(result.retryable, true);
+    assert.match(result.error, /本地模型生成超时/);
+  }
+
+  fetch.mock.mockImplementation(() => new Response(null, { status: 500 }));
+  const failed = await generate();
+  assert.equal(failed.fallback, true);
+  assert.match(failed.error, /本地模型生成失败.*Ollama 500/);
+});
+
+test('the Ollama generation deadline aborts an unanswered request and reports a timeout', async t => {
+  const deadline = new AbortController();
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+  t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+    deadline.abort(new DOMException('The operation timed out', 'TimeoutError'));
+    signal.throwIfAborted();
+  });
+
+  const result = await generateSuggestions(undefined, [], {
+    aiProvider: 'ollama', aiModel: RECOMMENDED_OLLAMA_MODEL, ollamaUrl: url, uiLanguage: 'zh-CN',
+    aiSystemPrompt: '只根据已经确认的信息回复。'.repeat(850),
+  }, { count: 1, signal: new AbortController().signal });
+
+  assert.ok(timeout.mock.calls[0].arguments[0] > 60_000, 'the curated local model can take longer than a minute');
+  assert.equal(result.fallback, true);
+  assert.match(result.error, /本地模型生成超时/);
+});
+
 test('download advice checks disk, detects low memory and keeps installed models independent of free disk', () => {
   const id = 'qwen3.5:9b-q4_K_M';
   const report = { hardware: { freeDiskBytes: 6_000_000_000 }, models: [{ id, fit: 'cpu', diskBytesNeeded: 10_000_000_000 }] };
@@ -182,6 +225,54 @@ test('Qwen 2.5 expands the local window for long profiles and preserves recent m
     assert.equal(payload.truncate, false);
   }
   assert.equal(fetch.mock.callCount(), 4);
+});
+
+test('a long prompt-library template reaches a curated local model in full on the first request', async t => {
+  const prompt = '先核对条件，再用自然的语气回复。'.repeat(780) + '\n结尾规则也必须保留。';
+  const latest = { id: 'latest', chatId: 'chat', direction: 'in', body: '请问下一步是什么？', sentAt: '2026-11-30T10:00:00Z' };
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body);
+    assert.ok(prompt.length > 10_000);
+    assert.equal(request.options.num_ctx, 16384);
+    assert.equal(request.think, false);
+    assert.equal(request.truncate, false);
+    assert.ok(request.messages[0].content.includes(prompt));
+    assert.ok(request.messages[1].content.includes(latest.body));
+    return Response.json({ message: { content: '[{"text":"我先帮你核对。","tone":"自然"}]' } });
+  });
+  const result = await generateSuggestions(undefined, [latest], {
+    aiProvider: 'ollama', aiModel: 'qwen3.5:9b-q4_K_M', ollamaUrl: url,
+    aiPromptTemplates: [{ id: 'template', name: '长提示词', prompt }],
+    chatFolders: [{ id: 'folder', name: '测试', chatIds: ['chat'], scope: { type: 'all' }, aiPromptTemplateId: 'template' }],
+  }, { count: 1 });
+  assert.equal(result.fallback, false, result.error);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('Ollama can retry a longer context with the full prompt and stops if the server clamps the window', async t => {
+  const prompt = '根据这些资料回答对方的问题。'.repeat(795);
+  const windows = [];
+  let available = 16384;
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body);
+    windows.push(request.options.num_ctx);
+    assert.ok(request.messages[0].content.includes(prompt));
+    assert.equal(request.truncate, false);
+    if (request.options.num_ctx === 16384) {
+      return Response.json({ error: `request (17500 tokens) exceeds the available context size (${available} tokens)` }, { status: 400 });
+    }
+    return Response.json({ message: { content: '[{"text":"收到。","tone":"自然"}]' } });
+  });
+  const settings = { aiProvider: 'ollama', aiModel: RECOMMENDED_OLLAMA_MODEL, ollamaUrl: url, aiSystemPrompt: prompt };
+  const result = await generateSuggestions(undefined, [], settings, { count: 1 });
+  assert.equal(result.fallback, false, result.error);
+  assert.deepEqual(windows, [16384, 32768]);
+  windows.length = 0;
+  available = 8192;
+  const clamped = await generateSuggestions(undefined, [], settings, { count: 1 });
+  assert.equal(clamped.fallback, true);
+  assert.match(clamped.error, /上下文不足/);
+  assert.deepEqual(windows, [16384]);
 });
 
 test('local Ollama reports when mandatory context alone cannot fit', async t => {

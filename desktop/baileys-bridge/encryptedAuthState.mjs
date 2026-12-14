@@ -12,7 +12,7 @@ import {
   hkdfSync,
   randomBytes,
 } from "node:crypto";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { BufferJSON, initAuthCreds, proto } from "baileys";
 
 export const AUTH_FILE_MAGIC = Buffer.from("WAP-AUTH-1\0");
@@ -30,12 +30,29 @@ function deriveAuthKey(masterKey) {
   );
 }
 
-function sanitizeAuthFileName(rawName) {
+export function sanitizeAuthFileName(rawName) {
   const name = String(rawName || "");
-  if (name.includes("\\") || name.includes("\0")) {
+  const trimmed = name.trim();
+  if (!trimmed || name.includes("\\") || name.includes("\0") || trimmed === "." || trimmed === "..") {
     throw new Error("Invalid Baileys auth file name");
   }
-  return name.replace(/\//g, "__").replace(/:/g, "-");
+  const safeName = name.replace(/\//g, "__").replace(/:/g, "-");
+  if (!safeName || safeName === "." || safeName === ".." || safeName.split(".").every((part) => !part)) {
+    throw new Error("Invalid Baileys auth file name");
+  }
+  return safeName;
+}
+
+function resolveAuthFilePath(authDir, safeName) {
+  const resolvedRoot = resolve(authDir);
+  const resolvedFile = resolve(resolvedRoot, safeName);
+  const comparableRoot = process.platform === "win32" ? resolvedRoot.toLowerCase() : resolvedRoot;
+  const comparableFile = process.platform === "win32" ? resolvedFile.toLowerCase() : resolvedFile;
+  const rootPrefix = comparableRoot.endsWith(sep) ? comparableRoot : `${comparableRoot}${sep}`;
+  if (!comparableFile.startsWith(rootPrefix) || comparableFile === comparableRoot) {
+    throw new Error("Invalid Baileys auth file name");
+  }
+  return resolvedFile;
 }
 
 function isEncryptedPayload(rawBytes) {
@@ -160,7 +177,7 @@ export async function useEncryptedMultiFileAuthState(authDir, masterKey) {
 
   const writeAuthJson = async (fileName, value) => {
     const safeName = sanitizeAuthFileName(fileName);
-    const filePath = join(authDir, safeName);
+    const filePath = resolveAuthFilePath(authDir, safeName);
     const jsonText = JSON.stringify(value, BufferJSON.replacer);
     const sealed = encryptAuthPayload(safeName, jsonText, authKey);
     return runSerialized(safeName, () => writeFileAtomically(filePath, sealed));
@@ -168,7 +185,7 @@ export async function useEncryptedMultiFileAuthState(authDir, masterKey) {
 
   const readAuthJson = async (fileName) => {
     const safeName = sanitizeAuthFileName(fileName);
-    const filePath = join(authDir, safeName);
+    const filePath = resolveAuthFilePath(authDir, safeName);
     try {
       const rawBytes = await readFile(filePath);
       const { text } = decryptAuthPayload(safeName, rawBytes, authKey);
@@ -181,7 +198,7 @@ export async function useEncryptedMultiFileAuthState(authDir, masterKey) {
 
   const removeAuthJson = async (fileName) => {
     const safeName = sanitizeAuthFileName(fileName);
-    const filePath = join(authDir, safeName);
+    const filePath = resolveAuthFilePath(authDir, safeName);
     return runSerialized(safeName, async () => {
       try {
         await unlink(filePath);
@@ -197,6 +214,18 @@ export async function useEncryptedMultiFileAuthState(authDir, masterKey) {
     state: {
       creds,
       keys: {
+        async *listIds(type) {
+          const prefix = sanitizeAuthFileName(`${type}-`);
+          for (const entry of await readdir(authDir, { withFileTypes: true })) {
+            const name = entry.name;
+            if (!entry.isFile() || !name.startsWith(prefix) || !name.endsWith(".json")) continue;
+            if (type === "sender-key" && name.startsWith("sender-key-memory-")) continue;
+            const id = name.slice(prefix.length, -".json".length);
+            if (type === "sender-key") yield id.replace(/--/g, "::");
+            else if (type === "app-state-sync-key") yield id.replace(/__/g, "/");
+            else yield id;
+          }
+        },
         get: async (type, ids) => {
           const loaded = {};
           await Promise.all(

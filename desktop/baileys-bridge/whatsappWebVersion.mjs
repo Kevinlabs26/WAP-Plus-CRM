@@ -1,7 +1,6 @@
-import { fetchLatestWaWebVersion } from "baileys";
+import { DEFAULT_CONNECTION_CONFIG, fetchLatestWaWebVersion } from "baileys";
 
-// Verified against WhatsApp's current handshake for the 0.1.94 release.
-const bundledVersion = [2, 3000, 1056658690];
+const bundledVersion = DEFAULT_CONNECTION_CONFIG.version;
 const refreshIntervalMs = 30 * 60_000;
 const retryIntervalMs = 60_000;
 

@@ -21,6 +21,8 @@ export function useAiMessageReply(opts: {
   setReplyTo: (reply: ReplyTarget | null) => void;
 }) {
   const [aiReplyingId, setAiReplyingId] = useState<string | null>(null);
+  const [localAiStartedAt, setLocalAiStartedAt] = useState<number | null>(null);
+  const [localAiError, setLocalAiError] = useState("");
   const generation = useRef(0);
   const busy = useRef(false);
   const [cache] = useState(createSuggestionCache);
@@ -29,6 +31,8 @@ export function useAiMessageReply(opts: {
   latest.current = opts;
   useEffect(() => {
     setAiReplyingId(null);
+    setLocalAiStartedAt(null);
+    setLocalAiError("");
     return () => { generation.current++; busy.current = false; cache.cancelPending(pendingKey.current); };
   }, [opts.chatId, opts.contact?.id, opts.accountId]);
 
@@ -71,6 +75,13 @@ export function useAiMessageReply(opts: {
       useAppStore.getState().selectedThreadAccount?.accountId === selectedAccount;
     busy.current = true;
     setAiReplyingId(message.id);
+    const local = settings.aiProvider === "ollama";
+    setLocalAiStartedAt(local ? Date.now() : null);
+    setLocalAiError("");
+    const reportFailure = (reason: string) => {
+      if (local) setLocalAiError(reason);
+      pushToast(reason, "error");
+    };
     try {
       const result = await cache.request(contextKey,
         (_publish, signal) => generateSuggestions(opts.contact, opts.messages, settings, { accountId: opts.accountId, replyTo: message, signal }));
@@ -84,7 +95,7 @@ export function useAiMessageReply(opts: {
       }
       const text = result.suggestions[0]?.text?.trim();
       if (result.fallback || !text) {
-        pushToast(result.error || t("messageMenu.aiFailed"), "error");
+        reportFailure(result.error || t("messageMenu.aiFailed"));
         return false;
       }
       if (latest.current.getDraft() || latest.current.editingId || latest.current.replyTo !== initialReplyTo) {
@@ -102,14 +113,15 @@ export function useAiMessageReply(opts: {
       );
       return true;
     } catch (error) {
-      if (sameContext()) pushToast(error instanceof Error ? error.message : t("messageMenu.aiFailed"), "error");
+      if (sameContext()) reportFailure(error instanceof Error ? error.message : t("messageMenu.aiFailed"));
       return false;
     } finally {
       if (request === generation.current) {
         busy.current = false;
         setAiReplyingId(null);
+        setLocalAiStartedAt(null);
       }
     }
   };
-  return { aiReply, aiReplyingId };
+  return { aiReply, aiReplyingId, localAiStartedAt, localAiError };
 }

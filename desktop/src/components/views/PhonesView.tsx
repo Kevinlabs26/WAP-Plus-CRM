@@ -33,6 +33,7 @@ import { useCloneCallBindings } from "./CloneCallBinding";
 import { canUseCloneCalls } from "@/lib/cloneCalls";
 import { AndroidBridgePanel } from "./AndroidBridgePanel";
 import { applyAccountWarmup } from "@/lib/accountWarmup";
+import { removeAccountScopedFolders } from "@/store/accountScope";
 import { DEFAULT_RATE_LIMITS } from "@/channels";
 import { useI18n } from "@/i18n";
 import {
@@ -67,6 +68,7 @@ export function PhonesView() {
     liveBaileysAccountId,
     activeAccountId,
     waAccounts,
+    chatFolders,
     accountViewMode,
     sendChannel,
     ratePerHour,
@@ -84,6 +86,7 @@ export function PhonesView() {
       liveBaileysAccountId: s.settings.liveBaileysAccountId,
       activeAccountId: s.settings.activeAccountId,
       waAccounts: s.settings.waAccounts,
+      chatFolders: s.settings.chatFolders,
       accountViewMode: s.settings.accountViewMode,
       sendChannel: s.settings.sendChannel,
       ratePerHour: s.settings.ratePerHour,
@@ -306,9 +309,10 @@ export function PhonesView() {
       ensureAccounts(
         pruneGhostDefaultAccounts(waAccounts || [], {
           preferKeepId: liveId || undefined,
+          folders: chatFolders,
         })
       ),
-    [waAccounts, liveId]
+    [waAccounts, liveId, chatFolders]
   );
   const cloneCallsAvailable = canUseCloneCalls();
   const cloneClients = useCloneCallBindings(cloneCallsAvailable && deviceTab === "web" && accounts.length > 0);
@@ -415,6 +419,12 @@ export function PhonesView() {
       return;
     }
     retireAccountMessaging(id);
+    const latestSettings = useAppStore.getState().settings;
+    const prunedFolders = removeAccountScopedFolders(
+      latestSettings.chatFolders || [],
+      latestSettings.chatFolderClones || [],
+      id
+    );
     const remaining = accounts.filter((a) => a.id !== id);
     const next = remaining.length
       ? reorderAccountSorts(
@@ -444,6 +454,8 @@ export function PhonesView() {
           ? { type: "account", accountId: fallback }
           : accountViewMode
         : { type: "all" },
+      chatFolders: prunedFolders.chatFolders,
+      chatFolderClones: prunedFolders.chatFolderClones,
       sendPausedAccountIds: (sendPausedAccountIds || []).filter(
         (accountId) => accountId !== id
       ),

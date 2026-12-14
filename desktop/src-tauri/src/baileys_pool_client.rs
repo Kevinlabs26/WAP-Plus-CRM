@@ -11,6 +11,7 @@ use tauri::{AppHandle, Manager};
 use crate::baileys_auth_paths::{configure_ffmpeg_env, resolve_baileys_bin};
 
 const MAX_POOL_LOG_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_POOL_RESPONSE_BYTES: u64 = 1024 * 1024;
 
 /// Spawn the single shared Baileys pool sidecar process and wait until `/_host/health` responds HTTP 200.
 pub fn spawn_pool_process(app: &AppHandle) -> Result<(Child, u16, String), String> {
@@ -23,10 +24,18 @@ pub fn spawn_pool_process(app: &AppHandle) -> Result<(Child, u16, String), Strin
     configure_ffmpeg_env(&mut command)?;
     attach_pool_log_streams(app, &mut command)?;
 
+    let auth_root = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("baileys-auth");
+    std::fs::create_dir_all(&auth_root).map_err(|e| format!("无法创建 Baileys 会话根目录：{e}"))?;
+
     command
         .env("WAP_BAILEYS_POOL_MODE", "1")
         .env("WAP_BAILEYS_PORT", port.to_string())
         .env("WAP_BAILEYS_TOKEN", &token)
+        .env("WAP_BAILEYS_AUTH_ROOT", &auth_root)
         .env("WAP_PARENT_PID", std::process::id().to_string())
         .env("WAP_SYNC_DEBUG", std::env::var("WAP_SYNC_DEBUG").unwrap_or_else(|_| "0".into()))
         .env("WAP_BAILEYS_LOG", std::env::var("WAP_BAILEYS_LOG").unwrap_or_else(|_| "warn".into()))
@@ -128,8 +137,18 @@ pub fn post_pool_json(base_url: &str, token: &str, path: &str, body_json: &str) 
     );
     stream.write_all(request.as_bytes()).map_err(|e| format!("写入 Baileys 请求失败：{e}"))?;
 
+    read_bounded_pool_response(&mut stream)
+}
+
+fn read_bounded_pool_response(stream: &mut TcpStream) -> Result<String, String> {
     let mut raw_bytes = Vec::new();
-    stream.read_to_end(&mut raw_bytes).map_err(|e| format!("读取 Baileys 响应失败：{e}"))?;
+    stream
+        .take(MAX_POOL_RESPONSE_BYTES + 1)
+        .read_to_end(&mut raw_bytes)
+        .map_err(|e| format!("读取 Baileys 响应失败：{e}"))?;
+    if raw_bytes.len() as u64 > MAX_POOL_RESPONSE_BYTES {
+        return Err("Baileys 控制响应超过大小上限".into());
+    }
     parse_http_response(&String::from_utf8_lossy(&raw_bytes))
 }
 
@@ -170,9 +189,7 @@ pub fn get_pool_json(base_url: &str, token: &str, path: &str) -> Result<String, 
     );
     stream.write_all(request.as_bytes()).map_err(|e| format!("写入 Baileys 请求失败：{e}"))?;
 
-    let mut raw_bytes = Vec::new();
-    stream.read_to_end(&mut raw_bytes).map_err(|e| format!("读取 Baileys 响应失败：{e}"))?;
-    parse_http_response(&String::from_utf8_lossy(&raw_bytes))
+    read_bounded_pool_response(&mut stream)
 }
 
 /// Fetch parsed `/_host/health` metrics from the running multi-session pool process.
@@ -203,4 +220,32 @@ pub fn stop_pool_session(base_url: &str, token: &str, account_id: &str) -> Resul
     let payload = serde_json::json!({ "accountId": account_id });
     post_pool_json(base_url, token, "/_host/sessions/stop", &payload.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_oversized_pool_control_responses() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_thread = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            let oversized_body = "x".repeat(MAX_POOL_RESPONSE_BYTES as usize + 128);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                oversized_body.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(oversized_body.as_bytes());
+        });
+
+        let base_url = format!("http://127.0.0.1:{port}");
+        let err = get_pool_json(&base_url, "test-token", "/_host/health").unwrap_err();
+        assert!(err.contains("超过大小上限"), "unexpected error: {err}");
+        let _ = server_thread.join();
+    }
 }

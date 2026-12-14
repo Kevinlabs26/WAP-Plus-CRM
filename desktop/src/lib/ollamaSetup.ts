@@ -30,15 +30,14 @@ export function ollamaReplyOptions(model: string, requiredTokens: number): {
   timeoutMs?: number;
 } {
   const entry = OLLAMA_CATALOG.find(entry => entry.id.toLowerCase() === model.toLowerCase());
-  if (entry?.id === "qwen2.5:7b" && requiredTokens > 4096) {
-    if (requiredTokens <= 8192) return { keepAlive: "30s", numCtx: 8192, timeoutMs: 120_000 };
-    if (requiredTokens <= 16384) return { keepAlive: "30s", numCtx: 16384, timeoutMs: 240_000 };
-    return { keepAlive: "30s", numCtx: 32768, timeoutMs: 420_000 };
-  }
-  return {
+  const defaults = {
     keepAlive: "30s",
-    ...(entry && entry.role !== "baseline" ? { think: false, numCtx: 8192 } : {}),
+    ...(entry && entry.role !== "baseline" ? { think: false as const, numCtx: 8192 } : {}),
   };
+  if (!entry || requiredTokens <= 4096) return defaults;
+  if (requiredTokens <= 8192) return { ...defaults, numCtx: 8192, timeoutMs: 120_000 };
+  if (requiredTokens <= 16384) return { ...defaults, numCtx: 16384, timeoutMs: 240_000 };
+  return { ...defaults, numCtx: 32768, timeoutMs: 420_000 };
 }
 
 export async function inspectOllamaHardware(): Promise<OllamaHardwareReport | null> {

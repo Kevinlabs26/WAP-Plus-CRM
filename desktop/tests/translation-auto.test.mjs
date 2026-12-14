@@ -32,6 +32,22 @@ test("Swahili is a valid translation target", () => {
   });
 });
 
+test("Italian is a valid translation target and selectable in TranslateBar", () => {
+  assert.deepEqual(TRANSLATE_LANGS.find((language) => language.code === "it"), {
+    code: "it", label: "Italiano", native: "IT",
+  });
+  assert.equal(langShortLabel("it"), "IT");
+  assert.deepEqual(resolveTargetLanguage({ preferredLang: "it" }, settings, ""), {
+    code: "it", source: "preferred",
+  });
+  assert.deepEqual(resolveTargetLanguage({ country: "Italy" }, settings, ""), {
+    code: "it", source: "country",
+  });
+  assert.deepEqual(resolveTargetLanguage(undefined, { translateTargetLang: "it" }, ""), {
+    code: "it", source: "default",
+  });
+});
+
 
 // Run the actual Composer handler; service and draft writes throw if it ever
 // tries to translate, send, or replace text while changing a preference.
@@ -180,6 +196,8 @@ test('compact translation tools preserve translate, undo and recording behavior 
  tree.find(n=>n.type==='button'&&n.props.title==='translation.clearResult').props.onClick();assert.equal(restored,1);
  assert.ok(tree.some(n=>n.type==='span'&&Array.isArray(n.props.children)&&n.props.children[0]===12));
  assert.ok(!tree.some(n=>n.props.children==='translation.shortcuts'));
+ const withItalian=elements(TranslateBar({...props,translateLang:'it',source:'preferred'}));
+ assert.ok(withItalian.some(n=>n.type==='option'&&n.props.value==='it'));
  const withBack=elements(TranslateBar({...props,translateOriginal:'Original',translatedDraft:'Translated',backTranslation:'Original text'}));
  assert.ok(withBack.some(n=>n.type==='span'&&Array.isArray(n.props.children)&&n.props.children.includes('translation.backLabel')));
  assert.equal(TranslateBar({...props,visible:false}),null);

@@ -23,7 +23,7 @@ import {
 } from "./aiSuggestContext.ts";
 import { openAiCompatibleSuggest, openAiCompatibleSuggestRaw } from "./aiOpenAiSuggest.ts";
 import { geminiSuggest, geminiSuggestRaw } from "./aiGeminiSuggest.ts";
-import { ollamaSuggest, ollamaSuggestRaw } from "./aiOllamaSuggest.ts";
+import { formatOllamaGenerationError, ollamaSuggest, ollamaSuggestRaw } from "./aiOllamaSuggest.ts";
 import { runMuseSuggest } from "./aiMuseSuggest.ts";
 
 export type { SuggestResult, AiSource, GenerateSuggestionsResult, SuggestionRewriteRequest, SuggestionRewriteStyle };
@@ -279,6 +279,7 @@ export async function generateSuggestions(
   } catch (e) {
     if (opts?.signal?.aborted) throw e;
     const msg = e instanceof SyntaxError ? "AI 返回的回复格式不完整或无效，请重新生成" : e instanceof Error ? e.message : String(e);
+    const localError = provider === "ollama" ? formatOllamaGenerationError(e, msg, settings.uiLanguage) : undefined;
     const permanent = /\b(?:400|401|403|404|422)\b/.test(msg);
     const museSubmissionUncertain = provider === "muse" &&
       ((e instanceof Error && "museSubmissionUncertain" in e && e.museSubmissionUncertain === true) || /未重复提交|未重复发送|未重复生成|发送结果不明/.test(msg));
@@ -286,10 +287,10 @@ export async function generateSuggestions(
       const apiFailover = await tryMuseApiFailover(msg, museSubmissionUncertain);
       if (apiFailover && !apiFailover.fallback) return apiFailover;
     }
-    const retryable = !museSubmissionUncertain && !permanent && (/\b(?:408|429|5\d\d)\b|fetch|network|timeout|timed out|网络|超时|空响应/i.test(msg) ||
+    const retryable = !museSubmissionUncertain && !permanent && (localError?.timedOut || /\b(?:408|429|5\d\d)\b|fetch|network|timeout|timed out|网络|超时|空响应/i.test(msg) ||
       (provider === "muse" && isRetryableMuseError(e, msg, museSubmissionUncertain)));
     return {
-      suggestions: [], source: "mock", fallback: true, error: msg, retryable, decisionDetails,
+      suggestions: [], source: "mock", fallback: true, error: localError?.message ?? msg, retryable, decisionDetails,
       ...(museSubmissionUncertain ? { submissionUncertain: true } : {}),
     };
   }

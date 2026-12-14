@@ -87,6 +87,32 @@ function buildRawWaLookupKey(messageKey) {
   return messageKey?.remoteJid ? `${messageKey.remoteJid}:${messageId}` : messageId;
 }
 
+function normalizeCompareJid(rawJid) {
+  const normalized = String(rawJid || "").trim().toLowerCase();
+  const atIndex = normalized.indexOf("@");
+  if (atIndex <= 0) return normalized;
+  const userPart = normalized.slice(0, atIndex).split(":")[0];
+  return `${userPart}${normalized.slice(atIndex)}`;
+}
+
+/**
+ * Verify that a cached Baileys message key matches the chat, ID, and ownership requested by protocol lookups.
+ * Prevents retry receipt spoofing (GHSA-mchp-4q3r-rw7m) and cross-chat message leakage via getMessage.
+ */
+export function matchesProtocolMessageKey(storedKey, requestedKey) {
+  if (!storedKey || !requestedKey) return false;
+  const requestedId = String(requestedKey.id || "").trim();
+  const storedId = String(storedKey.id || "").trim();
+  const requestedChat = normalizeCompareJid(requestedKey.remoteJid);
+  const storedChat = normalizeCompareJid(storedKey.remoteJid);
+  if (!requestedId || !storedId || !requestedChat || !storedChat) return false;
+  if (storedId !== requestedId || storedChat !== requestedChat) return false;
+  if (typeof requestedKey.fromMe === "boolean" && Boolean(storedKey.fromMe) !== requestedKey.fromMe) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Allocate isolated per-account encrypted spools, journals, and bounded caches.
  */
@@ -142,6 +168,14 @@ export async function createSessionStorage({ authDir, masterKeyBuffer, onPause }
     return storedMessage;
   }
 
+  async function getProtocolMessageForKey(messageKey) {
+    const rawEnvelope = await getRawWaByKey(messageKey);
+    if (!rawEnvelope || !matchesProtocolMessageKey(rawEnvelope.key, messageKey)) {
+      return undefined;
+    }
+    return rawEnvelope.message || undefined;
+  }
+
   function findStoredMessageByKey(messageKey) {
     if (!messageKey?.id) return null;
     const directHit = messages.get(messageKey.id);
@@ -190,6 +224,7 @@ export async function createSessionStorage({ authDir, masterKeyBuffer, onPause }
     rememberRawWa,
     rememberRawMedia,
     getRawWaByKey,
+    getProtocolMessageForKey,
     findStoredMessageByKey,
     closeStores,
   };

@@ -117,6 +117,9 @@ test("live receipts match verified private addresses and exclude sender and own 
   sock.ws.emit("CB:receipt", { attrs: { id: "one", from: "1-2@g.us" } });
   assert.equal(events.length, 0);
   const key = { id: "one", remoteJid: target, fromMe: true };
+  sock.ev.emit("messages.update", [{ key, update: { status: proto.WebMessageInfo.Status.READ } }]);
+  sock.ev.emit("message-receipt.update", [{ key, receipt: { userJid: target, readTimestamp: 123 } }]);
+  assert.equal(events.length, 0, "only the verified raw recipient receipt advances delivery");
   sock.ev.emit("messages.update", [{ key, update: { status: proto.WebMessageInfo.Status.ERROR, messageStubParameters: ["479"] } }]);
   assert.equal(events[0].items[0].ack, "failed");
   assert.match(events[0].items[0].error, /479/);
@@ -129,6 +132,9 @@ test("live receipts match verified private addresses and exclude sender and own 
   assert.equal(recentRecipientReceipts.get(target, "one"), "delivered");
   assert.equal(recentRecipientReceipts.get("123456789012345@lid", "one"), "delivered");
   assert.equal(recentRecipientReceipts.get("123456789012346@lid", "one"), undefined);
+  sock.ws.emit("CB:receipt", { attrs: { id: "one", from: target, type: "read", t: "123" } });
+  assert.equal(events[3].items[0].ack, "read");
+  assert.equal(recentRecipientReceipts.get(target, "one"), "read");
 });
 
 test("history restores confirmed one-to-one voice receipts and ignores unrelated or missing proof", () => {

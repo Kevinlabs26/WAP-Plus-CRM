@@ -47,7 +47,9 @@ export function SettingsAiPanel() {
         <SectionLabel>{t("settingsAi.modelService")}</SectionLabel>
         <AiServiceFields settings={settings} updateSettings={updateSettings} groqKeyPool
           onShowLocalModels={showLocalModels} localModelsVersion={localModelsVersion} />
-        <LocalAiSetup autoCheck={settings.aiProvider === "ollama"} onModelsChanged={refreshLocalModels} />
+        {settings.aiProvider === "ollama" && (
+          <LocalAiSetup autoCheck onModelsChanged={refreshLocalModels} />
+        )}
         {settings.aiProvider!=="muse"&&<p className="mt-3 text-2xs text-zinc-600">{t("settingsAi.keyHint")}</p>}
         <div className="mt-3">
           <TimeZoneSelect value={settings.aiTimeZone} onChange={aiTimeZone => updateSettings({ aiTimeZone })}

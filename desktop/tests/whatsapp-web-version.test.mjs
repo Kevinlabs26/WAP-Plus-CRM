@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { DEFAULT_CONNECTION_CONFIG } from "baileys";
 import { createWhatsAppWebVersionResolver } from "../baileys-bridge/whatsappWebVersion.mjs";
 
-test("uses the verified version during an outage and refreshes after a WhatsApp rejection", async () => {
+test("uses the SDK version during an outage and refreshes after a WhatsApp rejection", async () => {
   let now = 0;
   let requests = 0;
   let candidate;
@@ -15,7 +16,7 @@ test("uses the verified version during an outage and refreshes after a WhatsApp 
   }, () => now);
 
   const fallback = await resolver.resolve();
-  assert.deepEqual(fallback, [2, 3000, 1056658690]);
+  assert.deepEqual(fallback, DEFAULT_CONNECTION_CONFIG.version);
   candidate = [2, 3000, fallback[2] + 1];
   now += 60_000;
   assert.deepEqual(await resolver.resolve(), candidate);

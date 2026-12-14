@@ -1,12 +1,14 @@
-import type { FolderScope } from "@/types/account";
+import type { AccountViewMode } from "@/types/account";
 import type { SettingsChatFolder, SettingsShape } from "./settingsDefaults";
 import { LEAD_INBOX_FOLDER_ID } from "./settingsDefaults";
+import { folderScopesMatch, folderVisibleInAccountView } from "./accountScope";
 import { normalizeLocale, translate, type TranslationKey } from "../i18n/runtime.ts";
 
 type FolderSettings = Pick<SettingsShape, "chatFolders" | "chatFolderClones" | "leadInbox">;
 
 type FolderStoreDeps = {
   getSettings: () => SettingsShape;
+  getChatAccountId?: (chatId: string) => string | undefined;
   updateSettings: (
     patch: Partial<FolderSettings>,
     options?: { deferPersist?: boolean }
@@ -64,12 +66,6 @@ export function folderMembershipPatch(
   };
 }
 
-function sameFolderScope(source: SettingsChatFolder, target: SettingsChatFolder): boolean {
-  return source.scope?.type === target.scope?.type &&
-    (source.scope?.type !== "account" ||
-      (target.scope?.type === "account" && source.scope.accountId === target.scope.accountId));
-}
-
 export function canMoveChatFolderToParent(
   folders: readonly SettingsChatFolder[],
   folderId: string,
@@ -90,7 +86,7 @@ export function canMoveChatFolderToParent(
     }
     return false;
   };
-  if (isInLeadTree(source) || (parent && (isInLeadTree(parent) || !sameFolderScope(source, parent)))) return false;
+  if (isInLeadTree(source) || (parent && (isInLeadTree(parent) || !folderScopesMatch(source.scope, parent.scope)))) return false;
 
   const seen = new Set<string>();
   let current: SettingsChatFolder | undefined = parent;
@@ -108,12 +104,13 @@ export function canPlaceChatFolderBeside(
   target: SettingsChatFolder
 ): boolean {
   return source.id !== target.id && !source.systemType && !target.systemType &&
-    sameFolderScope(source, target) &&
+    folderScopesMatch(source.scope, target.scope) &&
     (source.parentId === target.parentId || canMoveChatFolderToParent(folders, source.id, target.parentId));
 }
 
 export function createChatFolderActions({
   getSettings,
+  getChatAccountId,
   updateSettings,
   pushToast,
 }: FolderStoreDeps) {
@@ -122,25 +119,31 @@ export function createChatFolderActions({
     params?: Record<string, string | number>
   ) => translate(normalizeLocale(getSettings().uiLanguage), key, params);
 
+  const canFileChat = (settings: SettingsShape, folder: SettingsChatFolder, chatId: string) => {
+    if (folder.scope?.type !== "account" || !getChatAccountId) return true;
+    const accountId = getChatAccountId(chatId);
+    if (!accountId) return false;
+    return folderVisibleInAccountView({
+      scope: folder.scope,
+      viewMode: { type: "account", accountId },
+      dataAccountId: settings.liveBaileysAccountId || settings.activeAccountId,
+      allowLegacyDefaultAlias: settings.waAccounts.length === 1 && settings.waAccounts[0]?.id !== "wa-default",
+    });
+  };
+
   return {
-    createChatFolder(name: string, parentId?: string | null): string | null {
+    createChatFolder(name: string, parentId?: string | null, openedView?: AccountViewMode): string | null {
       const title = name.trim();
       if (!title) {
         pushToast(t("folder.toastNameRequired"), "error");
         return null;
       }
-      const folders = getSettings().chatFolders || [];
+      const settings = getSettings();
+      const folders = settings.chatFolders || [];
       const id = `folder-${crypto.randomUUID()}`;
       const nextSort =
         folders.reduce((max, folder) => Math.max(max, folder.sort || 0), -1) + 1;
-      const settings = getSettings();
-      const view = settings.accountViewMode || { type: "all" as const };
-      const scope: FolderScope =
-        view.type === "account"
-          ? { type: "account", accountId: view.accountId }
-          : view.type === "all"
-            ? { type: "all" }
-            : { type: "account", accountId: settings.activeAccountId };
+      const scope = openedView ?? settings.accountViewMode ?? { type: "all" as const };
       const parent = parentId
         ? folders.find((folder) => folder.id === parentId)
         : undefined;
@@ -264,7 +267,7 @@ export function createChatFolderActions({
       const parentId = target.parentId;
       const siblings = folders
         .filter(folder => folder.id !== source.id && !folder.systemType &&
-          folder.parentId === parentId && sameFolderScope(folder, target))
+          folder.parentId === parentId && folderScopesMatch(folder.scope, target.scope))
         .sort((a, b) =>
           parentId
             ? (b.sort || 0) - (a.sort || 0) || a.name.localeCompare(b.name, "zh")
@@ -289,9 +292,17 @@ export function createChatFolderActions({
     },
 
     moveChatToFolder(chatId: string, folderId: string | null, options?: { removeClones?: boolean; deferPersist?: boolean }) {
-      if (!chatId) return;
-      const patch = folderMembershipPatch(getSettings(), new Set([chatId]), folderId, options?.removeClones);
-      if (patch) updateSettings(patch, { deferPersist: options?.deferPersist });
+      if (!chatId) return false;
+      const settings = getSettings();
+      const folder = settings.chatFolders?.find((item) => item.id === folderId);
+      if (folder && !canFileChat(settings, folder, chatId)) {
+        pushToast(t("folder.toastOtherAccount"), "info");
+        return false;
+      }
+      const patch = folderMembershipPatch(settings, new Set([chatId]), folderId, options?.removeClones);
+      if (!patch) return false;
+      updateSettings(patch, { deferPersist: options?.deferPersist });
+      return true;
     },
 
     removeChatFromFolder(chatId: string, folderId: string): boolean {
@@ -330,9 +341,17 @@ export function createChatFolderActions({
         return false;
       };
       const targets = new Map<string, string>();
+      let blocked = false;
       for (const { chatId, folderId } of assignments) {
-        if (chatId && byId.has(folderId) && !insideLeadTree(folderId)) targets.set(chatId, folderId);
+        const folder = byId.get(folderId);
+        if (!chatId || !folder || insideLeadTree(folderId)) continue;
+        if (!canFileChat(settings, folder, chatId)) {
+          blocked = true;
+          continue;
+        }
+        targets.set(chatId, folderId);
       }
+      if (blocked) pushToast(t("folder.toastOtherAccount"), "info");
       if (!targets.size) return 0;
 
       const moving = new Set(targets.keys());
@@ -366,17 +385,22 @@ export function createChatFolderActions({
 
     cloneChatToFolder(chatId: string, folderId: string) {
       if (!chatId || !folderId) return;
-      const folders = getSettings().chatFolders || [];
+      const settings = getSettings();
+      const folders = settings.chatFolders || [];
       const folder = folders.find((item) => item.id === folderId);
       if (!folder) {
         pushToast(t("folder.toastNotFound"), "error");
+        return;
+      }
+      if (!canFileChat(settings, folder, chatId)) {
+        pushToast(t("folder.toastOtherAccount"), "info");
         return;
       }
       if (folder.chatIds.includes(chatId)) {
         pushToast(t("folder.toastAlreadyPrimary"), "info");
         return;
       }
-      const clones = getSettings().chatFolderClones || [];
+      const clones = settings.chatFolderClones || [];
       if (clones.some((clone) => clone.folderId === folderId && clone.sourceChatId === chatId)) {
         pushToast(t("folder.toastCloneExists"), "info");
         return;

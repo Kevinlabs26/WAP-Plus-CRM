@@ -15,9 +15,9 @@ import { useI18n } from "@/i18n";
 import type { Contact } from "@/types/crm";
 import type { WaAccount } from "@/types/account";
 
-export function ContactManagementPanel({contacts, accounts, accountId, connectedAccountIds, isBaileys, onPaste}: {
+export function ContactManagementPanel({contacts, accounts, accountId, connectedAccountIds, isBaileys, preferConversation, onPaste}: {
   contacts: Contact[]; accounts: WaAccount[]; accountId: string; connectedAccountIds: string[];
-  isBaileys: boolean; onPaste: (accountId: string) => void;
+  isBaileys: boolean; preferConversation?: boolean; onPaste: (accountId: string) => void;
 }) {
   const {t} = useI18n();
   const [selected, setSelected] = useState(new Set<string>());
@@ -160,7 +160,7 @@ export function ContactManagementPanel({contacts, accounts, accountId, connected
             <div className="truncate pl-1 text-[11px] text-zinc-500">{contact.phone}</div>
             {!!contact.tags.length && <div className="truncate pl-1 text-[11px] text-brand">{contact.tags.join(" · ")}</div>}
           </div>
-          <button type="button" title={t("nav.chats")} aria-label={t("nav.chats")} onClick={() => useAppStore.getState().openContactWorkspace(contact.id)} className="p-1 text-zinc-500 hover:text-brand"><MessageSquare className="h-4 w-4" /></button>
+          <button type="button" title={t("nav.chats")} aria-label={t("nav.chats")} onClick={() => useAppStore.getState().openContactWorkspace(contact.id, { preferConversation })} className="p-1 text-zinc-500 hover:text-brand"><MessageSquare className="h-4 w-4" /></button>
         </div>} />
     ) : (
       <p className="py-3 text-[12px] text-zinc-500">{t("sidebar.noContacts")}</p>

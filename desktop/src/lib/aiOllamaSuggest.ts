@@ -7,6 +7,7 @@ import { isLocalAiEndpoint } from "./retiredAiServices.ts";
 import { ollamaReplyOptions } from "./ollamaSetup.ts";
 import { ollamaFetch } from "./ollamaTransport.ts";
 import { buildAiTimeContext } from "./aiTimeContext.ts";
+import { normalizeLocale, translate } from "../i18n/runtime.ts";
 import {
   SINGLE_REPLY_TOKENS,
   MULTI_REPLY_TOKENS,
@@ -20,6 +21,13 @@ import {
   suggestionsJsonSchema,
   parseSuggestionsJson,
 } from "./aiSuggestParsers.ts";
+
+export function formatOllamaGenerationError(error: unknown, detail: string, uiLanguage: AppSettings["uiLanguage"]) {
+  const timedOut = (error instanceof Error && error.name === "TimeoutError") ||
+    /^(?:Ollama request timed out|Ollama (?:408|504))$/.test(detail);
+  const message = translate(normalizeLocale(uiLanguage), timedOut ? "localAi.generationTimeout" : "localAi.generationFailed", { error: detail });
+  return { message, timedOut };
+}
 
 /** Estimate multilingual tokens locally so Ollama context can be trimmed before overflow. */
 export function estimateOllamaTokens(text: string): number {
@@ -61,10 +69,14 @@ async function requestOllamaReply(
       history.reduce((total, entry) => total + (protectedIds.has(entry.id) ? estimateOllamaTokens(entry.text) : 0), 0) +
       replyReserve
     : 0;
-  const { think, numCtx, keepAlive, timeoutMs } = local ? ollamaReplyOptions(model, requiredTokens) : {};
-  const timeout = AbortSignal.timeout(timeoutMs ?? 60_000);
-  const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
-  const inputBudget = (numCtx ?? 4096) - replyReserve;
+  let options: Partial<ReturnType<typeof ollamaReplyOptions>> = local ? ollamaReplyOptions(model, requiredTokens) : {};
+  const startedAt = performance.now();
+  function deadline(timeoutMs = 60_000) {
+    const timeout = AbortSignal.timeout(Math.max(0, Math.ceil(timeoutMs - (performance.now() - startedAt))));
+    return request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
+  }
+  let signal = deadline(options.timeoutMs);
+  const inputBudget = (options.numCtx ?? 4096) - replyReserve;
   const requiredContextError = "Ollama 上下文不足以容纳当前身份、规则和必需消息，请缩短提示词或必需消息后重试";
 
   function shorten(tokensToRemove: number) {
@@ -107,12 +119,12 @@ async function requestOllamaReply(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         model,
-        think,
-        keep_alive: keepAlive,
+        think: options.think,
+        keep_alive: options.keepAlive,
         ...(local ? { truncate: false, shift: false } : {}),
         stream: false,
         format,
-        options: { num_predict: outputTokens, num_ctx: numCtx },
+        options: { num_predict: outputTokens, num_ctx: options.numCtx },
         messages: prompt,
       }),
     });
@@ -123,10 +135,22 @@ async function requestOllamaReply(
         const overflow = /request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)/i.exec(error);
         if (overflow || /prompt is longer than the context length|exceeds the available context size|exceed_context_size_error/i.test(error)) {
           const estimated = estimate(prompt);
-          const remove = overflow && Number(overflow[1]) > 0
-            ? Math.max(1, Math.ceil((estimated * (Number(overflow[1]) - Number(overflow[2]) + outputTokens)) / Number(overflow[1])))
+          const actualTokens = Number(overflow?.[1]);
+          const availableTokens = Number(overflow?.[2]);
+          const remove = actualTokens > 0
+            ? Math.max(1, Math.ceil((estimated * (actualTokens - availableTokens + outputTokens)) / actualTokens))
             : Math.ceil(estimated / 4);
           if (shorten(remove)) continue;
+          if (overflow) {
+            const expanded = ollamaReplyOptions(model, actualTokens + replyReserve);
+            const currentWindow = options.numCtx ?? availableTokens;
+            // If Ollama already clamped the requested window, asking for more won't help.
+            if (availableTokens >= currentWindow && (expanded.numCtx ?? 0) > currentWindow) {
+              options = expanded;
+              signal = deadline(options.timeoutMs);
+              continue;
+            }
+          }
           throw new Error(requiredContextError);
         }
       }

@@ -244,6 +244,7 @@ export function filterAndSortSidebarChats(opts: {
   fallbackAccountId?: string;
   /** 当前 Baileys 直播槽；用于 wa-default 兼容 */
   liveAccountId?: string;
+  hasDefaultAccountSlot?: boolean;
 }) {
   const sortMode = opts.sortMode ?? "recent";
   const listFilter = opts.listFilter ?? "all";
@@ -284,7 +285,15 @@ export function filterAndSortSidebarChats(opts: {
       !!(chat.lastMessage || "").trim() ||
       !!(chat.contactId && (chat.accountId || chat.phoneId));
     if (!hasSignal) continue;
-    if (!chatInView(chat, accountView, fallbackAccountId, liveAccountId))
+    if (
+      !chatInView(
+        chat,
+        accountView,
+        fallbackAccountId,
+        liveAccountId,
+        opts.hasDefaultAccountSlot
+      )
+    )
       continue;
     const c = contactById.get(chat.contactId);
     if (c && isGhostSelfContact(c, opts.selfName)) continue;
@@ -434,14 +443,24 @@ export function filterSidebarContacts(
   selfName: string,
   accountView: AccountViewMode = { type: "all" },
   fallbackAccountId = DEFAULT_ACCOUNT_ID,
-  liveAccountId?: string
+  liveAccountId?: string,
+  hasDefaultAccountSlot = false
 ) {
   const q = query.trim().toLowerCase();
   const qPhone = phoneDigits(q);
   return contacts.filter(
     (contact) => {
       if (isGhostSelfContact(contact, selfName)) return false;
-      if (!contactInView(contact, accountView, fallbackAccountId, liveAccountId || fallbackAccountId)) return false;
+      if (
+        !contactInView(
+          contact,
+          accountView,
+          fallbackAccountId,
+          liveAccountId || fallbackAccountId,
+          hasDefaultAccountSlot
+        )
+      )
+        return false;
       if (!q) return true;
       const phoneMatches =
         qPhone.length >= 3 &&

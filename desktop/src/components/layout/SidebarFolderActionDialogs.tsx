@@ -1,6 +1,6 @@
 import type { RefObject } from "react";
-import { useAppStore } from "@/store/appStore";
 import type { ChatFolder } from "@/store/types";
+import type { AccountViewMode } from "@/types/account";
 import { useI18n } from "@/i18n";
 import {
   FolderDialog,
@@ -15,14 +15,13 @@ interface SidebarFolderActionDialogsProps {
   importText: string;
   chatFolders: ChatFolder[];
   nameInputRef: RefObject<HTMLInputElement | null>;
-  isAllAccountsView: boolean;
   onNameDraftChange: (value: string) => void;
   onImportTextChange: (value: string) => void;
   onClose: () => void;
   onClearPendingAction: () => void;
-  onCreateFolder: (name: string, parentId?: string) => string | null;
+  onCreateFolder: (name: string, parentId?: string, openedView?: AccountViewMode) => string | null;
   onRenameFolder: (folderId: string, name: string) => void;
-  onMoveChatToFolder: (chatId: string, folderId: string) => void;
+  onMoveChatToFolder: (chatId: string, folderId: string) => boolean;
   onCloneChatToFolder: (chatId: string, folderId: string) => void;
   onDismissLeadChats: (chatIds: string[]) => void;
   onImportPhonesToFolder: (folderId: string, rawText: string) => void;
@@ -39,7 +38,6 @@ export function SidebarFolderActionDialogs({
   importText,
   chatFolders,
   nameInputRef,
-  isAllAccountsView,
   onNameDraftChange,
   onImportTextChange,
   onClose,
@@ -58,31 +56,23 @@ export function SidebarFolderActionDialogs({
 
   const handleSubmitName = (name: string) => {
     if (dialog.type === "create") {
-      const createdId = onCreateFolder(name, dialog.parentId);
+      const createdId = onCreateFolder(name, dialog.parentId, dialog.view);
       if (createdId && pendingAction) {
         const targetChatIds = pendingAction.chatIds?.length
           ? pendingAction.chatIds
           : [pendingAction.chatId];
         if (pendingAction.mode === "move") {
-          if (pendingAction.dismissFromLead && isAllAccountsView) {
-            const currentSettings = useAppStore.getState().settings;
-            useAppStore.getState().updateSettings({
-              chatFolders: currentSettings.chatFolders.map((folder) =>
-                folder.id === createdId
-                  ? { ...folder, scope: { type: "all" as const } }
-                  : folder
-              ),
-            });
-          }
-          targetChatIds.forEach((chatId) => onMoveChatToFolder(chatId, createdId));
+          const moved = targetChatIds.filter((chatId) => onMoveChatToFolder(chatId, createdId));
           if (pendingAction.dismissFromLead) {
-            onDismissLeadChats(targetChatIds);
+            onDismissLeadChats(moved);
           }
-          onNotifySuccess(
-            pendingAction.dismissFromLead
-              ? t("leadInbox.movedDate", { count: targetChatIds.length, name })
-              : `已移到「${name}」`
-          );
+          if (moved.length === targetChatIds.length) {
+            onNotifySuccess(
+              pendingAction.dismissFromLead
+                ? t("leadInbox.movedDate", { count: moved.length, name })
+                : `已移到「${name}」`
+            );
+          }
         } else {
           targetChatIds.forEach((chatId) => onCloneChatToFolder(chatId, createdId));
         }

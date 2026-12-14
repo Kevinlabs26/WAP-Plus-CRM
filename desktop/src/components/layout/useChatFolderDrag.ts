@@ -128,7 +128,8 @@ export function useChatFolderDrag({ chatFolders }: { chatFolders: ChatFolder[] }
         return (current?.id || leadRoot?.id || null) !== next;
       });
       if (!moved.length) { store.pushToast(t("folder.dropUnchanged"), "info"); return; }
-      moved.forEach(chatId => store.moveChatToFolder(chatId, next));
+      const filed = moved.filter(chatId => store.moveChatToFolder(chatId, next));
+      if (filed.length !== moved.length) return;
       store.pushToast(next ? t("folder.dropMoved", { name: folder!.name }) : t("folder.dropRemoved"), "success");
     };
     const onDown = (e: PointerEvent) => { if (e.isPrimary !== false) cancel(); };

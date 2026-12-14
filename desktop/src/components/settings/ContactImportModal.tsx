@@ -5,13 +5,16 @@ import { Button } from "@/components/ui/primitives";
 import { isWaAccountConnected } from "@/lib/accountConnection";
 import type { BaileysSaveContactsProgress } from "@/lib/baileysChatActions";
 import { parseContactsImport, type DuplicateHandlingMode, type ImportNameRule } from "@/lib/contactImport";
+import { buildExistingPhoneMatchMap, type ExistingPhoneMatch } from "@/lib/contactImportRowHelpers";
 import { useI18n } from "@/i18n";
-import type { WaAccount } from "@/types/account";
+import { DEFAULT_ACCOUNT_ID, type WaAccount } from "@/types/account";
 import type { ChatPreview } from "@/types/crm";
+import { accountIdsInSameBucket, hasDedicatedDefaultAccountSlot, resolveEntityAccountId } from "@/store/accountScope";
 import { ContactImportSidebarControls, type ImportSourceTabId } from "./ContactImportSidebarControls";
 import { ContactImportPreviewSection } from "./ContactImportPreviewSection";
 import {
   buildImportExecutionPlan,
+  distributeContactImport,
   resolveImportAccountDisplayName,
   selectContactsInAccountScope,
   type ImportPreviewFilter,
@@ -20,6 +23,7 @@ import { performContactImportExecution, resolveImportPrimaryButtonLabel } from "
 
 const EMPTY_WA_ACCOUNTS: WaAccount[] = [];
 const EMPTY_CHATS: ChatPreview[] = [];
+const EMPTY_PHONE_INDEX: ReadonlyMap<string, ExistingPhoneMatch> = new Map();
 
 type Props = {
   open: boolean;
@@ -57,6 +61,10 @@ export function ContactImportModal({ open, onClose, accountId, initialTab = "pas
   const [fallbackMode, setFallbackMode] = useState<ImportNameRule["fallback"]>("phone");
   const [nameOverrides, setNameOverrides] = useState<Record<number, string>>({});
   const [selectedAccountId, setSelectedAccountId] = useState(accountId || "");
+  const [distribute, setDistribute] = useState(false);
+  const [distributionIds, setDistributionIds] = useState<string[]>([]);
+  const [distributionLimits, setDistributionLimits] = useState<Map<string, number>>(new Map());
+  const [accountOverrides, setAccountOverrides] = useState<Record<number, string>>({});
   const [saveToWhatsappCloud, setSaveToWhatsappCloud] = useState(false);
   const [syncToPhone, setSyncToPhone] = useState(false);
   const [targetPhoneId, setTargetPhoneId] = useState(selectedPhoneId || "");
@@ -81,6 +89,10 @@ export function ContactImportModal({ open, onClose, accountId, initialTab = "pas
     setActiveTab(initialTab);
     const initialAccountId = accountId || "";
     setSelectedAccountId(initialAccountId);
+    setDistribute(false);
+    setDistributionIds(initialAccountId ? [initialAccountId] : []);
+    setDistributionLimits(new Map());
+    setAccountOverrides({});
     setSaveToWhatsappCloud(
       Boolean(isBaileysChannel && initialAccountId && connectedAccountIds.includes(initialAccountId))
     );
@@ -100,20 +112,48 @@ export function ContactImportModal({ open, onClose, accountId, initialTab = "pas
     return () => window.removeEventListener("keydown", handleEscapeKey);
   }, [availablePhones, importing, onClose, open, selectedPhoneId, targetPhoneId]);
 
-  const scopedExistingContacts = useMemo(
-    () => selectContactsInAccountScope(contacts, chats, selectedAccountId, liveAccountId),
-    [contacts, chats, selectedAccountId, liveAccountId]
+  const hasDefaultSlot = hasDedicatedDefaultAccountSlot(waAccounts);
+  const hasImportText = open && Boolean(rawText.trim());
+  const scopedPhoneIndex = useMemo(
+    () => !hasImportText || distribute ? EMPTY_PHONE_INDEX : buildExistingPhoneMatchMap(
+      selectContactsInAccountScope(contacts, chats, selectedAccountId, liveAccountId, hasDefaultSlot)
+    ),
+    [hasImportText, distribute, contacts, chats, selectedAccountId, liveAccountId, hasDefaultSlot]
   );
 
-  const importAnalysis = useMemo(
+  const parsedImport = useMemo(
     () =>
-      rawText.trim()
-        ? parseContactsImport(rawText, scopedExistingContacts, {
+      hasImportText
+        ? parseContactsImport(rawText, scopedPhoneIndex, {
             hasHeader: headerMode === "auto" ? undefined : headerMode === "yes",
           })
         : null,
-    [rawText, scopedExistingContacts, headerMode]
+    [hasImportText, rawText, scopedPhoneIndex, headerMode]
   );
+  const distributionAccounts = useMemo(() =>
+    distribute ? waAccounts.filter(account => distributionIds.includes(account.id)) : [],
+    [distribute, waAccounts, distributionIds]
+  );
+  const distributionAccountKey = JSON.stringify(distributionAccounts.map(({ id }) => id));
+  const distributionPhoneIndexes = useMemo(() => {
+    const ids: string[] = hasImportText ? JSON.parse(distributionAccountKey) : [];
+    return new Map(ids.map(id => {
+      const accountIds = accountIdsInSameBucket(id, liveAccountId ?? DEFAULT_ACCOUNT_ID, hasDefaultSlot);
+      const scoped = selectContactsInAccountScope(contacts, chats, id, liveAccountId, hasDefaultSlot).filter(contact => {
+        const owner = contact.accountId || contact.boundPhoneId;
+        return !owner || accountIds.has(resolveEntityAccountId(owner, liveAccountId));
+      });
+      return [id, buildExistingPhoneMatchMap(scoped)];
+    }));
+  }, [hasImportText, distributionAccountKey, contacts, chats, liveAccountId, hasDefaultSlot]);
+  const distribution = useMemo(() => distribute && parsedImport
+    ? distributeContactImport(parsedImport, distributionPhoneIndexes, accountOverrides, duplicateMode, distributionLimits)
+    : null, [distribute, parsedImport, distributionPhoneIndexes, accountOverrides, duplicateMode, distributionLimits]);
+  const importAnalysis = distribution?.analysis ?? parsedImport;
+  const distributionChoices = distributionAccounts.map(({ id }) => ({
+    id,
+    label: resolveImportAccountDisplayName(waAccounts, id),
+  }));
 
   const nameRule = useMemo<ImportNameRule>(
     () => ({ prefix, suffix, fallback: fallbackMode }),
@@ -129,29 +169,36 @@ export function ContactImportModal({ open, onClose, accountId, initialTab = "pas
             nameOverrides,
             nameRule,
             targetAccountId: selectedAccountId || undefined,
+            rowAccounts: distribution?.rowAccounts,
             defaultSourceLabel: t("contactImport.source"),
           })
         : null,
-    [importAnalysis, duplicateMode, nameOverrides, nameRule, selectedAccountId, t]
+    [importAnalysis, duplicateMode, nameOverrides, nameRule, selectedAccountId, distribution, t]
   );
 
   const createdCount = executionPlan?.contactsToCreate.length || 0;
   const updatedCount = executionPlan?.contactsToUpdate.length || 0;
   const totalActionableCount = createdCount + updatedCount;
+  const hasDistributionIssue = Boolean(distribution && (distribution.pendingCount || distribution.overLimitCount));
+  const cloudAccountIds = distribute
+    ? [...(executionPlan?.cloudGroups?.keys() ?? distributionAccounts.map(account => account.id))]
+    : [selectedAccountId];
+  const canSyncCloud = cloudAccountIds.length > 0 && cloudAccountIds.every(id => connectedAccountIds.includes(id));
 
   const handleReplaceRawText = (nextValue: string) => {
     setRawText(nextValue);
     setNameOverrides({});
+    setAccountOverrides({});
     setActiveFilter("all");
   };
 
   const handleSubmitImport = async () => {
-    if (!importAnalysis || !executionPlan || totalActionableCount === 0) return;
+    if (!importAnalysis || !executionPlan || totalActionableCount === 0 || hasDistributionIssue) return;
     if (syncToPhone && (!bridgeConnected || !targetPhoneId)) {
       return pushToast(t("contactImport.selectPhoneError"), "error");
     }
-    if (saveToWhatsappCloud && (!selectedAccountId || !connectedAccountIds.includes(selectedAccountId))) {
-      return pushToast(t("batchContacts.selectConnectedAccount"), "error");
+    if (saveToWhatsappCloud && !canSyncCloud) {
+      return pushToast(t(distribute ? "contactImport.distributionCloudOffline" : "batchContacts.selectConnectedAccount"), "error");
     }
     setImporting(true);
     setSaveProgress(null);
@@ -161,6 +208,7 @@ export function ContactImportModal({ open, onClose, accountId, initialTab = "pas
         executionPlan,
         saveToWhatsappCloud,
         selectedAccountId,
+        accountLabels: new Map(distributionChoices.map(({ id, label }) => [id, label])),
         syncToPhone,
         targetPhoneId,
         onCloudProgress: setSaveProgress,
@@ -182,7 +230,9 @@ export function ContactImportModal({ open, onClose, accountId, initialTab = "pas
 
   if (!open) return null;
 
-  const accountDisplayLabel = resolveImportAccountDisplayName(waAccounts, selectedAccountId);
+  const accountDisplayLabel = distribute
+    ? t("contactImport.distributionAccounts", { count: distributionAccounts.length })
+    : resolveImportAccountDisplayName(waAccounts, selectedAccountId);
   const primaryButtonLabel = resolveImportPrimaryButtonLabel({
     importing,
     saveProgress,
@@ -197,7 +247,7 @@ export function ContactImportModal({ open, onClose, accountId, initialTab = "pas
       role="dialog"
       aria-modal="true"
       aria-labelledby="contact-import-title"
-      className="fixed inset-0 z-[210] flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[210] flex items-center justify-center bg-black/70 p-4"
       onMouseDown={(event) => event.target === event.currentTarget && !importing && onClose()}
     >
       <div className="flex h-[min(88vh,820px)] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl shadow-black/60">
@@ -227,7 +277,7 @@ export function ContactImportModal({ open, onClose, accountId, initialTab = "pas
           </button>
         </header>
 
-        <div className="grid min-h-0 flex-1 grid-cols-[minmax(280px,0.78fr)_minmax(0,1.7fr)]">
+        <fieldset disabled={importing} className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(280px,0.78fr)_minmax(0,1.7fr)]">
           <ContactImportSidebarControls
             activeTab={activeTab}
             onSelectTab={setActiveTab}
@@ -246,6 +296,28 @@ export function ContactImportModal({ open, onClose, accountId, initialTab = "pas
             isBaileysChannel={isBaileysChannel}
             waAccounts={waAccounts}
             connectedAccountIds={connectedAccountIds}
+            distribute={distribute}
+            onChangeDistribute={setDistribute}
+            distributionIds={distributionIds}
+            onChangeDistributionIds={(ids) => {
+              setDistributionIds(ids);
+              setAccountOverrides(current => Object.fromEntries(
+                Object.entries(current).filter(([, id]) => ids.includes(id))
+              ));
+            }}
+            distributionCounts={distribution?.counts}
+            distributionLimits={distributionLimits}
+            pendingDistributionCount={distribution?.pendingCount ?? 0}
+            overLimitCount={distribution?.overLimitCount ?? 0}
+            onChangeDistributionLimit={(id, limit) => {
+              setDistributionLimits(current => {
+                const next = new Map(current);
+                if (limit === undefined) next.delete(id);
+                else next.set(id, limit);
+                return next;
+              });
+            }}
+            canSyncCloud={canSyncCloud}
             selectedAccountId={selectedAccountId}
             onChangeAccountId={(nextId) => {
               setSelectedAccountId(nextId);
@@ -273,11 +345,17 @@ export function ContactImportModal({ open, onClose, accountId, initialTab = "pas
             duplicateMode={duplicateMode}
             nameRule={nameRule}
             nameOverrides={nameOverrides}
+            allocation={distribute ? {
+              accounts: distributionChoices,
+              rowAccounts: distribution?.rowAccounts,
+              overrides: accountOverrides,
+              onChange: (line, id) => setAccountOverrides(current => ({ ...current, [line]: id })),
+            } : undefined}
             onChangeNameOverride={(lineNo, val) =>
               setNameOverrides((prev) => ({ ...prev, [lineNo]: val }))
             }
           />
-        </div>
+        </fieldset>
 
         <footer className="flex items-center justify-between gap-4 border-t border-zinc-800 bg-zinc-900 px-5 py-3">
           {importing && saveProgress && saveProgress.total > 0 ? (
@@ -303,7 +381,8 @@ export function ContactImportModal({ open, onClose, accountId, initialTab = "pas
               variant="primary"
               size="sm"
               className="min-w-32 text-2xs"
-              disabled={totalActionableCount === 0 || importing || (syncToPhone && !targetPhoneId)}
+              disabled={totalActionableCount === 0 || importing || (syncToPhone && !targetPhoneId) ||
+                (distribute && (!distributionAccounts.length || hasDistributionIssue || (saveToWhatsappCloud && !canSyncCloud)))}
               onClick={() => void handleSubmitImport()}
             >
               {primaryButtonLabel}

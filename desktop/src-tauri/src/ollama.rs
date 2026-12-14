@@ -84,7 +84,7 @@ async fn request_loopback(
             .body(body),
         None => client.get(url),
     };
-    let mut response = request.send().await.map_err(|error| error.to_string())?;
+    let mut response = request.send().await.map_err(ollama_request_error)?;
     let status = response.status();
     if status.is_redirection() {
         return Err("Ollama redirected the local request".into());
@@ -97,7 +97,7 @@ async fn request_loopback(
     };
     let mut received = 0;
     let mut data = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+    while let Some(chunk) = response.chunk().await.map_err(ollama_request_error)? {
         received += chunk.len();
         if received > limit {
             return Err("Ollama response exceeded its size limit".into());
@@ -122,6 +122,14 @@ async fn request_loopback(
         status: status.as_u16(),
         body,
     })
+}
+
+fn ollama_request_error(error: reqwest::Error) -> String {
+    if error.is_timeout() {
+        "Ollama request timed out".into()
+    } else {
+        error.to_string()
+    }
 }
 
 #[tauri::command]

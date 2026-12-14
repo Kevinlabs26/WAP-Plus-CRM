@@ -2,7 +2,6 @@ import { rm } from "node:fs/promises";
 import makeWASocket, { Browsers, DisconnectReason } from "baileys";
 import QRCode from "qrcode";
 import { useEncryptedMultiFileAuthState } from "./encryptedAuthState.mjs";
-import { continueOfflineCatchup } from "./offlineCatchup.mjs";
 import { hasPendingPhonePairing } from "./sessionActions.mjs";
 import { attachHistoryAndContactEvents } from "./sessionHistoryHandlers.mjs";
 import { attachRealtimeSocketHandlers } from "./sessionRealtimeHandlers.mjs";
@@ -208,13 +207,9 @@ export function createSessionTransport(ctx) {
         msgRetryCounterCache: storage.msgRetryCounterCache,
         cachedGroupMetadata: getCachedGroupMetadata,
         shouldIgnoreJid: isIgnoredJid,
-        getMessage: async (key) => {
-          const raw = await storage.getRawWaByKey(key);
-          return raw?.message || raw || undefined;
-        },
+        getMessage: (key) => storage.getProtocolMessageForKey(key),
       });
       socket = sock;
-      continueOfflineCatchup(sock, () => !storage.eventSpool.health.blocked, logger);
       sock.ev.on("creds.update", (update) => {
         if (update?.me) authMe = { ...(authMe || {}), ...update.me };
         void saveCreds(update);

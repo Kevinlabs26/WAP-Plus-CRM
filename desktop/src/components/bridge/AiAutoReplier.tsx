@@ -1,5 +1,6 @@
 import { useEffect } from "react";
-import { onLiveInboundMessages, scheduleAutoReplyInbound, stopAutoReplies, refreshManualTakeovers, refreshAutoReplyPause, tickAiAutoFollowUps, cancelAiAutoFollowUpsForChat, cancelInactiveAiAutoFollowUps, stopAiAutoFollowUps } from "@/lib/aiAutoReply";
+import { scheduleAutoReplyInbound, stopAutoReplies, refreshManualTakeovers, refreshAutoReplyPause, tickAiAutoFollowUps, cancelAiAutoFollowUpsForChat, cancelInactiveAiAutoFollowUps, stopAiAutoFollowUps } from "@/lib/aiAutoReply";
+import { onLiveInboundMessages } from "@/lib/aiAutoReplyState";
 import { useAppStore } from "@/store/appStore";
 import { useAutoReplyRuntime } from "@/lib/autoReplyRuntime";
 import { updateAiReplyTaskRecords } from "@/lib/aiTaskRecords";

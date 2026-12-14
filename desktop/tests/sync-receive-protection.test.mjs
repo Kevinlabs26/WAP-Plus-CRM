@@ -101,7 +101,7 @@ test('status receipt errors reconnect with the saved session and suppress QR upd
  const credsPath = join(dir, 'creds.json');
  const before = readFileSync(credsPath);
 
- for (const type of ['text', 'media']) {
+ for (const [type, code] of [['text', undefined], ['media', undefined], ['media', '500']]) {
   let attempts = 0;
   const {context, timers, update} = simulatedConnection(user, async opts => {
    assert.equal(opts.clearAuth, false);
@@ -112,8 +112,8 @@ test('status receipt errors reconnect with the saved session and suppress QR upd
    await update({connection: 'open'});
   });
   const ack = {tag: 'ack', attrs: {class: 'status', type, id: 'synthetic-receipt'}};
-  const {statusCode} = getErrorCodeFromStreamError({tag: 'stream:error', attrs: {}, content: [ack]});
-  assert.equal(statusCode, DisconnectReason.badSession);
+  const {statusCode} = getErrorCodeFromStreamError({tag: 'stream:error', attrs: code ? {code} : {}, content: [ack]});
+  assert.equal(statusCode, code ? DisconnectReason.badSession : DisconnectReason.connectionLost);
   const error = new Boom('Stream Errored (ack)', {statusCode, data: ack});
   await update({connection: 'close', lastDisconnect: {error}});
   await update({qr: 'synthetic-qr'});

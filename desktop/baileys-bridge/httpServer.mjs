@@ -1,5 +1,5 @@
 import http from "node:http";
-import { json, requestBody, writeCors } from "./httpUtil.mjs";
+import { isValidWapToken, json, requestBody, writeCors } from "./httpUtil.mjs";
 import { describeMessage } from "./messageDescribe.mjs";
 import {
   ensureGifMp4,
@@ -34,7 +34,7 @@ export function createBaileysRequestHandler(getD) {
 
     if (!writeCors(req, res)) return json(res, 403, { error: "origin not allowed" });
     if (req.method === "OPTIONS") return json(res, 204, {});
-    if (!d.token || req.headers["x-wap-token"] !== d.token)
+    if (!isValidWapToken(req.headers["x-wap-token"], d.token))
       return json(res, 401, { error: "unauthorized" });
     if (req.headers["x-wap-account-id"] && d.accountId && req.headers["x-wap-account-id"] !== d.accountId)
       return json(res, 409, { error: "account mismatch" });

@@ -104,7 +104,7 @@ export function ensureAccounts(list: unknown): WaAccount[] {
  */
 export function pruneGhostDefaultAccounts(
   accounts: WaAccount[],
-  opts?: { preferKeepId?: string }
+  opts?: { preferKeepId?: string; folders?: readonly FolderLike[] }
 ): WaAccount[] {
   if (accounts.length <= 1) {
     return accounts.map((a) =>
@@ -114,6 +114,9 @@ export function pruneGhostDefaultAccounts(
     );
   }
   const prefer = opts?.preferKeepId;
+  const folderOwners = new Set(
+    opts?.folders?.flatMap((folder) => folder?.scope?.type === "account" ? [folder.scope.accountId] : [])
+  );
   const hasReal = accounts.some(
     (a) =>
       a.id !== DEFAULT_ACCOUNT_ID &&
@@ -124,19 +127,16 @@ export function pruneGhostDefaultAccounts(
   if (!hasReal && !prefer) return accounts;
 
   return accounts.filter((a) => {
-    if (prefer && a.id === prefer) return true;
+    if (a.id === prefer || folderOwners.has(a.id)) return true;
     const ghostDefault =
       a.id === DEFAULT_ACCOUNT_ID ||
       isGhostPlaceholderLabel(a.label, a.userName);
     const empty =
-      a.status !== "connected" && !(a.userName && a.userName.trim());
-    // 丢掉：默认 id 且空、或文案是主账号且空
-    if (ghostDefault && empty) {
-      // 若 prefer 就是它则保留
-      if (prefer === a.id) return true;
-      return false;
-    }
-    return true;
+      a.status !== "connected" &&
+      !(a.userName && a.userName.trim()) &&
+      !(a.phoneE164 && a.phoneE164.trim()) &&
+      !(a.historyPhoneE164 && a.historyPhoneE164.trim());
+    return !(ghostDefault && empty);
   });
 }
 
@@ -308,25 +308,30 @@ export function healSingleSessionOwnership<
 
   const folders = opts.folders.map((f) => {
     if (f.scope?.type === "all") return f;
-    const aid = f.scope?.type === "account" ? f.scope.accountId : "";
-    const { next, move } = migrateOwner(aid || undefined);
+    const aid = f.scope?.type === "account" ? f.scope.accountId.trim() : "";
     if (!aid) {
+      if (!accounts.length || !liveId) return f;
       changed = true;
       return {
         ...f,
         scope: { type: "account" as const, accountId: liveId },
       };
     }
-    if (!move) return f;
-    changed = true;
-    return {
-      ...f,
-      scope: { type: "account" as const, accountId: next },
-    };
+    if (knownIds.has(aid)) return f;
+    // Only migrate legacy wa-default folders when a single real account replaced wa-default.
+    // Never adopt folders owned by deleted accounts or ambiguous multi-account orphans into liveId.
+    if (aid === DEFAULT_ACCOUNT_ID && accounts.length === 1 && liveId) {
+      changed = true;
+      return {
+        ...f,
+        scope: { type: "account" as const, accountId: liveId },
+      };
+    }
+    return f;
   });
 
   const before = accounts.length;
-  accounts = pruneGhostDefaultAccounts(accounts, { preferKeepId: liveId });
+  accounts = pruneGhostDefaultAccounts(accounts, { preferKeepId: liveId, folders });
   if (!accounts.some((a) => a.id === liveId)) {
     const keep = opts.accounts.find((a) => a.id === liveId);
     if (keep) {

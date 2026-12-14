@@ -596,7 +596,7 @@ export function PhoneSidebar() {
         .getState()
         .chats.find((c) => c.id === preferredChatId);
       if (chat) {
-        if (sendChannel === "baileys" && isAllAccountsView && !contact.isGroup && !chatHasMessageHistory(chat)) {
+        if (sendChannel === "baileys" && (isAllAccountsView || query) && !contact.isGroup && !chatHasMessageHistory(chat)) {
           const state = useAppStore.getState();
           const [thread] = buildPersonThreadRows({
             contacts: state.contacts,
@@ -624,21 +624,18 @@ export function PhoneSidebar() {
         }
       }
     }
-    openContactWorkspace(contactId);
+    const preferConversation = !preferredChatId && Boolean(query);
+    openContactWorkspace(contactId, { preferConversation });
     trace("state updated", { mode: "workspace" });
     // 打开即已读（本地 + Baileys）
-    const owner =
-      contact.accountId ||
-      contact.boundPhoneId ||
-      liveBaileysAccountId ||
-      activeAccountId ||
-      "";
-    const chat = useAppStore.getState().chats.find(
-      (c) =>
-        c.contactId === contactId &&
-        (c.accountId || c.phoneId || owner) === owner
-    );
-    if (chat) void markChatRead(chat, contact);
+    const selected = useAppStore.getState();
+    const chat = selected.chats.find((item) => item.id === selected.selectedChatId);
+    const recipient = selected.contacts.find((item) => item.id === chat?.contactId);
+    const threadAccount = selected.selectedThreadAccount?.accountId;
+    const owner = chat?.accountId || chat?.phoneId;
+    if (chat && recipient && owner === threadAccount && (!recipient.accountId || recipient.accountId === owner)) {
+      void markChatRead(chat, recipient);
+    }
     if (sendChannel === "baileys") return;
     if (!contact.phone) return;
     void bridgeInvoke<{
@@ -998,9 +995,10 @@ export function PhoneSidebar() {
 
   const moveLeadDateToFolder = useCallback(
     (chatIds: string[], folderId: string, folderName: string) => {
-      chatIds.forEach((chatId) => moveChatToFolder(chatId, folderId));
-      if (!isFolderInTree(folderId, LEAD_INBOX_FOLDER_ID)) dismissLeadChats(chatIds);
+      const moved = chatIds.filter((chatId) => moveChatToFolder(chatId, folderId));
+      if (!isFolderInTree(folderId, LEAD_INBOX_FOLDER_ID)) dismissLeadChats(moved);
       setLeadDateMenu(null);
+      if (moved.length !== chatIds.length) return;
       pushToast(
         t("leadInbox.movedDate", { count: chatIds.length, name: folderName }),
         "success"
@@ -1249,7 +1247,8 @@ export function PhoneSidebar() {
     }
     const selected = selectedFolderBatchChatIds();
     if (!selected.length) return;
-    selected.forEach(chatId => moveChatToFolder(chatId, targetId));
+    const moved = selected.filter(chatId => moveChatToFolder(chatId, targetId));
+    if (moved.length !== selected.length) return;
     pushToast(t("folder.batchMoved", {
       count: selected.length,
       name: targetId ? settings.chatFolders.find(item => item.id === targetId)?.name || t("folder.ungrouped") : t("folder.ungrouped"),
@@ -1293,7 +1292,8 @@ export function PhoneSidebar() {
       if (action === "schedule") { setScheduleTarget({ chatIds: targetChatIds }); return; }
       if (action === "moveToFolder") {
         if (!folderId) return;
-        targetChatIds.forEach((chatId) => moveChatToFolder(chatId, folderId));
+        const moved = targetChatIds.filter((chatId) => moveChatToFolder(chatId, folderId));
+        if (moved.length !== targetChatIds.length) return;
         const name =
           chatFolders.find((f) => f.id === folderId)?.name || "分组";
         pushToast(`已移到「${name}」`, "success");
@@ -1329,7 +1329,7 @@ export function PhoneSidebar() {
           chatIds: targetChatIds,
           mode: action === "createFolderAndMove" ? "move" : "clone",
         });
-        setFolderDialog({ type: "create" });
+        setFolderDialog({ type: "create", view: accountViewMode ?? { type: "all" } });
         return;
       }
       if (action === "markRead") {
@@ -1690,7 +1690,7 @@ export function PhoneSidebar() {
           <LeadInboxSettingsPopover onClose={() => setLeadSettingsOpen(false)} />
         )}
         {visitedListTabs.has("manage") && <div className={listTab === "manage" ? "flex min-h-0 flex-[1_1_0px] flex-col overflow-hidden" : "hidden"} hidden={listTab !== "manage"} aria-hidden={listTab !== "manage"}>
-          <ContactManagementPanel contacts={filteredContacts} accounts={waAccounts} accountId={syncAccountId || ""}
+          <ContactManagementPanel contacts={filteredContacts} accounts={waAccounts} accountId={syncAccountId || ""} preferConversation={Boolean(query)}
             connectedAccountIds={connectedAccountIds} isBaileys={isBaileys} onPaste={accountId => {setBatchSaveAccountId(accountId); setBatchSaveOpen(true);}} />
         </div>}
         {visitedListTabs.has("contacts") && (
@@ -1768,7 +1768,7 @@ export function PhoneSidebar() {
                       onCreateFolder={() => {
                         setFolderNameDraft("");
                         setPendingFolderAction(null);
-                        setFolderDialog({ type: "create" });
+                        setFolderDialog({ type: "create", view: accountViewMode ?? { type: "all" } });
                       }}
                       onToggleUngrouped={() => setUngroupedCollapsed((v) => !v)}
                       onToggleLeadDate={toggleLeadDate}
@@ -1837,6 +1837,7 @@ export function PhoneSidebar() {
                         setFolderDialog({
                           type: "create",
                           parentId: folder.id,
+                          view: accountViewMode ?? { type: "all" },
                         });
                       }}
                       onOpenMultiWindow={() => openFolderMultiWindow(folder.id)}
@@ -2011,7 +2012,6 @@ export function PhoneSidebar() {
           importText={folderImportText}
           chatFolders={chatFolders}
           nameInputRef={folderNameInputRef}
-          isAllAccountsView={isAllAccountsView}
           onNameDraftChange={setFolderNameDraft}
           onImportTextChange={setFolderImportText}
           onClose={() => setFolderDialog(null)}
@@ -2038,6 +2038,13 @@ export function PhoneSidebar() {
           buildFolderTreeRows={folderTreeRows}
           formatFolderDisplayName={folderDisplayName}
           onMoveToNewFolder={(chatIds) => {
+            const view = accountViewMode ?? { type: "all" };
+            const selectedIds = new Set(chatIds);
+            const includesOtherAccounts = view.type === "account" && chats.some((chat) => {
+              if (!selectedIds.has(chat.id)) return false;
+              const owner = chat.accountId || chat.phoneId || contactById.get(chat.contactId)?.accountId || dataAccountId;
+              return owner !== view.accountId;
+            });
             setFolderNameDraft("");
             setPendingFolderAction({
               chatId: chatIds[0] || "",
@@ -2045,7 +2052,7 @@ export function PhoneSidebar() {
               mode: "move",
               dismissFromLead: true,
             });
-            setFolderDialog({ type: "create" });
+            setFolderDialog({ type: "create", view: includesOtherAccounts ? { type: "all" } : view });
             setLeadDateMenu(null);
           }}
           onMoveToFolder={moveLeadDateToFolder}

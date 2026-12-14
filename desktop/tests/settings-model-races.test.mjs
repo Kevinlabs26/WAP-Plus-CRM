@@ -20,6 +20,14 @@ const mocks={
 const built=await build({entryPoints:[fileURLToPath(new URL('../src/components/settings/SettingsAiPanel.tsx',import.meta.url))],bundle:true,write:false,format:'esm',platform:'browser',jsx:'automatic',loader:{'.svg':'dataurl'},alias:{'@':src},plugins:[{name:'mocks',setup(b){b.onResolve({filter:/.*/},a=>mocks[a.path]?{path:a.path,namespace:'mock'}:undefined);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path],resolveDir:src}));}}]});
 const {AiServiceFields,ModelPicker,SettingsAiPanel}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
 const nodes=t=>Array.isArray(t)?t.flatMap(nodes):t?.props?[t,...nodes(t.props.children)]:[];
+const resolveLocalAiSetup=()=>{
+ const previous=modelStore.settings.aiProvider;
+ modelStore.settings={...modelStore.settings,aiProvider:'ollama'};
+ const setup=nodes(SettingsAiPanel()).find(node=>node.type?.name==='LocalAiSetup')?.type;
+ modelStore.settings={...modelStore.settings,aiProvider:previous};
+ assert.ok(setup,'Expected LocalAiSetup when aiProvider is ollama');
+ return setup;
+};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function setupHooks(){
  const cells=[],effects=[];let index=0,writes=0;
@@ -96,7 +104,7 @@ test('local setup detects models and disables unverified downloads', async t => 
   return Response.json({ models: [{ name: 'qwen2.5:7b' }] });
  });
  modelStore.updateSettings = patch => { modelStore.settings = { ...modelStore.settings, ...patch }; };
- const setup = nodes(SettingsAiPanel()).find(node => node.type?.name === 'LocalAiSetup').type;
+ const setup = resolveLocalAiSetup();
  hooks.reset();
  const render = () => hooks.render(setup);
  try {
@@ -125,7 +133,7 @@ test('local setup shows hardware advice before Ollama is installed', async t => 
    models: [{ id: 'qwen3.5:9b-q4_K_M', fit: 'memory', diskBytesNeeded: 10 * 2 ** 30 }],
   };
  });
- const setup = nodes(SettingsAiPanel()).find(node => node.type?.name === 'LocalAiSetup').type;
+ const setup = resolveLocalAiSetup();
  hooks.reset();
  const render = () => hooks.render(setup);
  try {
@@ -167,7 +175,7 @@ test('selecting Ollama exposes its catalog immediately and only checks availabil
 test('the desktop can open the Ollama model folder and report a missing directory', async () => {
  const hooks = setupHooks();
  const previousWindow = globalThis.window;
- const setup = nodes(SettingsAiPanel()).find(node => node.type?.name === 'LocalAiSetup').type;
+ const setup = resolveLocalAiSetup();
  hooks.reset();
  const render = () => hooks.render(setup);
  const button = () => render().find(node => node.props.children === 'localAi.openModelFolder');
@@ -370,4 +378,19 @@ test('Vertex pulls models on demand and requires a new choice if the saved model
   assert.ok(render().find(node=>node.type==='select').props.disabled);
   assert.ok(!render().find(node=>node.type==='option'&&node.props.value==='gemini-stale'));
  }finally{hooks.unmount();hooks.close();}
+});
+
+test('LocalAiSetup only renders when aiProvider is ollama', () => {
+ const hooks = setupHooks();
+ try {
+  for (const provider of ['mock', 'openai', 'groq', 'openrouter', 'gemini', 'vertex', 'muse', 'custom']) {
+   modelStore.settings = { ...modelStore.settings, aiProvider: provider };
+   const setup = nodes(SettingsAiPanel()).find(node => node.type?.name === 'LocalAiSetup');
+   assert.equal(setup, undefined, `LocalAiSetup should be hidden for ${provider}`);
+  }
+  modelStore.settings = { ...modelStore.settings, aiProvider: 'ollama' };
+  const setup = nodes(SettingsAiPanel()).find(node => node.type?.name === 'LocalAiSetup');
+  assert.ok(setup, 'LocalAiSetup should render for ollama');
+  assert.equal(setup.props.autoCheck, true);
+ } finally { hooks.unmount(); hooks.close(); }
 });

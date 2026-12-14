@@ -1,7 +1,8 @@
 import type { ChatPreview, Contact, SalesStage } from "../../types/crm.ts";
-import type { WaAccount } from "../../types/account.ts";
+import { DEFAULT_ACCOUNT_ID, type WaAccount } from "../../types/account.ts";
 import { formatAccountDisplay } from "../../lib/accountLabels.ts";
-import { chatInView, contactInView } from "../../store/accountScope.ts";
+import { accountIdsInSameBucket, resolveEntityAccountId } from "../../store/accountScope.ts";
+import { applyExistingContactMatch, type ExistingPhoneMatch } from "../../lib/contactImportRowHelpers.ts";
 import {
   applyImportNameRule,
   type ContactImportResult,
@@ -16,16 +17,18 @@ export function selectContactsInAccountScope(
   allContacts: readonly Contact[],
   allChats: readonly ChatPreview[],
   targetAccountId?: string | null,
-  liveAccountId?: string | null
+  liveAccountId?: string | null,
+  hasDefaultAccountSlot = false
 ): Contact[] {
   const scopedAccountId = (targetAccountId || "").trim();
   if (!scopedAccountId) return [...allContacts];
-  const accountView = { type: "account" as const, accountId: scopedAccountId };
+  const fallback = liveAccountId || DEFAULT_ACCOUNT_ID;
+  const accountIds = accountIdsInSameBucket(scopedAccountId, fallback, hasDefaultAccountSlot);
   const contactIdsFromChats = new Set<string>();
   for (const chat of allChats) {
     if (
       chat.contactId &&
-      chatInView(chat, accountView, liveAccountId || undefined, liveAccountId)
+      accountIds.has(resolveEntityAccountId(chat.accountId || chat.phoneId, fallback))
     ) {
       contactIdsFromChats.add(chat.contactId);
     }
@@ -34,7 +37,7 @@ export function selectContactsInAccountScope(
     (contact) =>
       contact.boundPhoneId === scopedAccountId ||
       contactIdsFromChats.has(contact.id) ||
-      contactInView(contact, accountView, liveAccountId || undefined, liveAccountId)
+      accountIds.has(resolveEntityAccountId(contact.accountId, fallback))
   );
 }
 
@@ -52,7 +55,72 @@ export type ImportExecutionPlan = {
   contactsToCreate: Omit<Contact, "id">[];
   contactsToUpdate: PlannedContactUpdate[];
   cloudContacts: { name: string; phoneE164: string }[];
+  cloudGroups?: ReadonlyMap<string, ImportExecutionPlan["cloudContacts"]>;
 };
+
+export function distributeContactImport(
+  unscoped: ContactImportResult,
+  accounts: ReadonlyMap<string, ReadonlyMap<string, ExistingPhoneMatch>>,
+  overrides: Readonly<Record<number, string>>,
+  duplicateMode: DuplicateHandlingMode,
+  limits?: ReadonlyMap<string, number>
+) {
+  const targets = Array.from(accounts, ([id, matches]) => ({
+    id,
+    matches,
+    limit: limits?.get(id),
+    count: 0,
+  }));
+  const targetsById = new Map(targets.map(target => [target.id, target]));
+  const rowAccounts = new Map<number, string>();
+  const matchedRows = new Map<number, ImportRowResult>();
+  const unassigned: ImportRowResult[] = [];
+
+  for (const row of unscoped.created) {
+    const phone = row.input!.phone!;
+    const pinned = targetsById.get(overrides[row.line] ?? "");
+    const target = pinned ?? targets.find(candidate => candidate.matches.has(phone));
+    if (!target) {
+      unassigned.push(row);
+      continue;
+    }
+    const matched = applyExistingContactMatch(row, target.matches.get(phone));
+    rowAccounts.set(row.line, target.id);
+    matchedRows.set(row.line, matched);
+    if (matched.status === "ready" || shouldUpdateDuplicateRow(matched, duplicateMode)) target.count += 1;
+  }
+
+  const fixedTargets = targets.filter(target => target.limit !== undefined);
+  const automaticTargets = targets.filter(target => target.limit === undefined);
+  let pendingCount = 0;
+  for (const row of unassigned) {
+    // Fill the requested amounts first. Any remaining rows are split between automatic accounts.
+    const cappedTarget = fixedTargets.find(target => target.count < target.limit!);
+    const target = cappedTarget ?? automaticTargets.reduce<(typeof targets)[number] | undefined>(
+      (best, candidate) => !best || candidate.count < best.count ? candidate : best,
+      undefined,
+    );
+    if (!target) {
+      pendingCount += 1;
+      continue;
+    }
+    rowAccounts.set(row.line, target.id);
+    target.count += 1;
+  }
+  const rows = unscoped.rows.map(row => matchedRows.get(row.line) ?? row);
+  return {
+    rowAccounts,
+    counts: new Map(targets.map(target => [target.id, target.count])),
+    pendingCount,
+    overLimitCount: targets.filter(target => target.limit !== undefined && target.count > target.limit).length,
+    analysis: {
+      ...unscoped,
+      rows,
+      created: rows.filter(row => row.status === "ready" && rowAccounts.has(row.line)),
+      skipped: rows.filter(row => row.status === "skip_dup" || row.status === "skip_no_phone"),
+    },
+  };
+}
 
 /** Format a WhatsApp account ID into a human-readable slot label such as '2: Alex'. */
 export function resolveImportAccountDisplayName(
@@ -148,6 +216,7 @@ export function buildImportExecutionPlan(opts: {
   nameOverrides: Record<number, string>;
   nameRule: ImportNameRule;
   targetAccountId?: string;
+  rowAccounts?: ReadonlyMap<number, string>;
   defaultSourceLabel: string;
 }): ImportExecutionPlan {
   const {
@@ -156,6 +225,7 @@ export function buildImportExecutionPlan(opts: {
     nameOverrides,
     nameRule,
     targetAccountId,
+    rowAccounts,
     defaultSourceLabel,
   } = opts;
 
@@ -179,7 +249,7 @@ export function buildImportExecutionPlan(opts: {
       source: rowInput.source || defaultSourceLabel,
       owner: rowInput.owner,
       nextFollowUpAt: rowInput.nextFollowUpAt,
-      accountId: targetAccountId || rowInput.accountId,
+      accountId: rowAccounts?.get(row.line) || targetAccountId || rowInput.accountId,
     };
   });
 
@@ -197,10 +267,19 @@ export function buildImportExecutionPlan(opts: {
     return buildUpdatePayloadForDuplicate(row, finalName, duplicateMode);
   });
 
-  const cloudContacts = [
-    ...contactsToCreate.map((item) => ({ name: item.name.slice(0, 100), phoneE164: item.phone })),
-    ...contactsToUpdate.map((item) => ({ name: item.finalName.slice(0, 100), phoneE164: item.phoneE164 })),
-  ].filter((item) => Boolean(item.phoneE164));
-
-  return { contactsToCreate, contactsToUpdate, cloudContacts };
+  const cloudContacts: ImportExecutionPlan["cloudContacts"] = [];
+  const cloudGroups = rowAccounts && new Map<string, ImportExecutionPlan["cloudContacts"]>();
+  const addCloudContact = (line: number, name: string, phoneE164: string) => {
+    if (!phoneE164) return;
+    const item = { name: name.slice(0, 100), phoneE164 };
+    cloudContacts.push(item);
+    const accountId = rowAccounts?.get(line);
+    if (!cloudGroups || !accountId) return;
+    const group = cloudGroups.get(accountId);
+    if (group) group.push(item);
+    else cloudGroups.set(accountId, [item]);
+  };
+  contactsToCreate.forEach((item, index) => addCloudContact(importAnalysis.created[index]!.line, item.name, item.phone));
+  contactsToUpdate.forEach((item, index) => addCloudContact(updatableRows[index]!.line, item.finalName, item.phoneE164));
+  return { contactsToCreate, contactsToUpdate, cloudContacts, ...(cloudGroups && { cloudGroups }) };
 }

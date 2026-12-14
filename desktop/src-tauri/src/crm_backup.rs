@@ -227,12 +227,15 @@ fn validate(content: &str) -> Result<serde_json::Value, String> {
         "openaiKey",
         "groqKey",
         "geminiKey",
+        "vertexCredential",
         "deepseekKey",
         "qwenKey",
         "zhipuKey",
         "openrouterKey",
         "customAiKey",
         "transcriptionApiKey",
+        "translationApiKey",
+        "museBlockedTerms",
         "bridgeToken",
     ] {
         if value["settingsSafe"].get(key).is_some() {
@@ -809,6 +812,13 @@ mod tests {
             "\"settingsSafe\":{\"openaiKey\":\"fixture\"}",
         );
         assert!(save(&dir, &unsafe_content, "2026-10-09").is_err());
+        for forbidden_key in ["vertexCredential", "translationApiKey", "museBlockedTerms"] {
+            let forbidden_content = content.replace(
+                "\"settingsSafe\":{}",
+                &format!("\"settingsSafe\":{{\"{forbidden_key}\":\"fixture\"}}"),
+            );
+            assert_eq!(validate(&forbidden_content).unwrap_err(), "备份不能包含密钥");
+        }
         assert_eq!(
             read_file(&dir.join("crm-2026-10-09.json"), FILE_LIMIT as u64).unwrap(),
             content

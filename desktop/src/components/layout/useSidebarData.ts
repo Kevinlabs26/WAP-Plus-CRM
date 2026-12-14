@@ -18,7 +18,11 @@ import {
 } from "./buildSidebarItems";
 import type { ChatFolder, ChatFolderClone } from "@/store/appStore";
 import { LEAD_INBOX_FOLDER_ID } from "@/store/settingsDefaults";
-import { chatInView } from "@/store/accountScope";
+import {
+  chatInView,
+  folderVisibleInAccountView,
+  hasDedicatedDefaultAccountSlot,
+} from "@/store/accountScope";
 import {
   leadCandidatesForChats,
   leadDateBucket,
@@ -79,6 +83,7 @@ export function useSidebarData({
       }))
     );
 
+  const hasDefaultAccountSlot = hasDedicatedDefaultAccountSlot(waAccounts);
   const selfName = (userName || "").trim();
   // 无 accountId 的旧会话：仅在「看默认发送号」时归到 live；看其它号时不要混入
   const viewMode = accountViewMode || {
@@ -135,7 +140,8 @@ export function useSidebarData({
           chat,
           { type: "account", accountId: currentAccountId },
           filterFallback,
-          filterLive
+          filterLive,
+          hasDefaultAccountSlot
         )
       ) {
         continue;
@@ -154,6 +160,7 @@ export function useSidebarData({
     leadInbox,
     messagesByChatId,
     viewMode,
+    hasDefaultAccountSlot,
   ]);
 
   useEffect(() => {
@@ -168,19 +175,19 @@ export function useSidebarData({
   const leadDateGroupByChatId = useMemo(() => {
     const locale = normalizeLocale(uiLanguage);
     const out = new Map<string, { id: string; label: string }>();
+    if (leadInbox.dateGrouping === "none") return out;
+    const groups = new Map<string, { id: string; label: string }>();
     const alreadyFiled = new Set(chatFoldersAll.filter((folder) => folder.id !== LEAD_INBOX_FOLDER_ID).flatMap((folder) => folder.chatIds));
     for (const candidate of leadCandidates.values()) {
       if (alreadyFiled.has(candidate.chatId)) continue;
       const bucket = leadDateBucket(candidate.firstInboundAt, leadInbox.dateGrouping);
-      if (bucket) {
-        out.set(
-          candidate.chatId,
-          {
-            id: bucket,
-            label: leadDateLabel(bucket, leadInbox.dateGrouping, locale),
-          }
-        );
+      if (!bucket) continue;
+      let group = groups.get(bucket);
+      if (!group) {
+        group = { id: bucket, label: leadDateLabel(bucket, leadInbox.dateGrouping, locale) };
+        groups.set(bucket, group);
       }
+      out.set(candidate.chatId, group);
     }
     return out;
   }, [chatFoldersAll, leadCandidates, leadInbox.dateGrouping, uiLanguage]);
@@ -193,7 +200,8 @@ export function useSidebarData({
         selfName,
         viewMode,
         filterFallback,
-        filterLive
+        filterLive,
+        hasDefaultAccountSlot
       ),
     [
       contacts,
@@ -203,6 +211,7 @@ export function useSidebarData({
       viewMode,
       filterFallback,
       filterLive,
+      hasDefaultAccountSlot,
     ]
   );
 
@@ -232,6 +241,7 @@ export function useSidebarData({
             : viewMode,
         fallbackAccountId: filterFallback,
         liveAccountId: filterLive,
+        hasDefaultAccountSlot,
         messagesByChatId,
       }),
     [
@@ -249,6 +259,7 @@ export function useSidebarData({
       viewMode,
       filterFallback,
       filterLive,
+      hasDefaultAccountSlot,
       messagesByChatId,
     ]
   );
@@ -328,31 +339,15 @@ export function useSidebarData({
       return { ...folder, chatIds };
     });
     return foldersWithLeadRoot
-        .filter((f) => {
-          if (f.id === LEAD_INBOX_FOLDER_ID || isInLeadTree(f)) return true;
-          const scope = f.scope;
-          if (viewMode.type === "all") {
-            // 全部：号内夹子 + 跨号夹子都显示
-            return true;
-          }
-          // 单号：号内分组；wa-default 与直播槽视为同一号
-          if (!scope || scope.type === "account") {
-            const aid =
-              scope?.type === "account" ? scope.accountId : dataAccountId;
-            if (aid === viewMode.accountId) return true;
-            if (aid === dataAccountId && viewMode.accountId === dataAccountId)
-              return true;
-            if (
-              (aid === "wa-default" || aid === dataAccountId) &&
-              (viewMode.accountId === "wa-default" ||
-                viewMode.accountId === dataAccountId)
-            )
-              return true;
-            return false;
-          }
-          // 单号视图不显示纯跨号夹子
-          return false;
-        })
+        .filter((f) =>
+          folderVisibleInAccountView({
+            scope: f.scope,
+            viewMode,
+            dataAccountId,
+            allowLegacyDefaultAlias: waAccounts.length === 1 && !hasDefaultAccountSlot,
+            isLeadTree: f.id === LEAD_INBOX_FOLDER_ID || isInLeadTree(f),
+          })
+        )
         .slice()
         .sort((a, b) => {
           if (a.id === LEAD_INBOX_FOLDER_ID) return -1;
@@ -372,7 +367,7 @@ export function useSidebarData({
             a.name.localeCompare(b.name, "zh")
           );
         });
-  }, [chatFoldersAll, viewMode, dataAccountId, leadCandidates, leadInbox.dateGrouping, leadInbox.collectedChatIds]);
+  }, [chatFoldersAll, viewMode, dataAccountId, waAccounts.length, hasDefaultAccountSlot, leadCandidates, leadInbox.dateGrouping, leadInbox.collectedChatIds]);
 
   const isAllAccountsView =
     viewMode.type === "all" ||
@@ -410,6 +405,8 @@ export function useSidebarData({
         filteredChats,
         chatFolders,
         chatFolderClones,
+        dataAccountId,
+        allowLegacyDefaultAlias: waAccounts.length === 1 && !hasDefaultAccountSlot,
         leadView: false,
         leadMergeAccounts: leadInbox.mergeAccounts,
         leadDateGroupByChatId,
@@ -440,6 +437,7 @@ export function useSidebarData({
       ungroupedCollapsed,
       waAccounts,
       dataAccountId,
+      hasDefaultAccountSlot,
       userName,
     ]
   );

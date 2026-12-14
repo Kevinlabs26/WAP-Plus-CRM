@@ -17,6 +17,7 @@ export type TranslateLangCode =
   | "es"
   | "de"
   | "pt"
+  | "it"
   | "ru"
   | "ar"
   | "sw"
@@ -38,6 +39,7 @@ export const TRANSLATE_LANGS: {
   { code: "es", label: "Español", native: "ES" },
   { code: "de", label: "Deutsch", native: "DE" },
   { code: "pt", label: "Português", native: "PT" },
+  { code: "it", label: "Italiano", native: "IT" },
   { code: "ru", label: "Русский", native: "RU" },
   { code: "ar", label: "العربية", native: "AR" },
   { code: "sw", label: "Kiswahili", native: "SW" },
@@ -55,6 +57,7 @@ const LANG_NAME: Record<string, string> = {
   es: "Spanish",
   de: "German",
   pt: "Portuguese",
+  it: "Italian",
   ru: "Russian",
   ar: "Arabic",
   sw: "Swahili",
@@ -139,6 +142,22 @@ const LATIN_PROFILES: LatinProfile[] = [
     general: "áâàéêíóôúç",
   },
   {
+    code: "it",
+    words: [
+      "ciao", "buongiorno", "buonasera", "grazie", "prego", "scusa", "scusi",
+      "come", "stai", "bene", "molto", "quanto", "costa", "prezzo",
+      "spedizione", "ordine", "vorrei", "posso", "puoi", "perché", "perche",
+      "anche", "sono", "siamo", "questo", "questa", "quello", "quella",
+      "tutto", "tutti", "oggi", "domani", "subito", "favore", "perfetto",
+      "che", "chi", "per", "il", "lo", "gli", "del", "della", "degli",
+      "delle", "nel", "nella", "sul", "sulla", "mio", "mia", "tuo", "tua",
+      "nostro", "vostro", "più", "piu", "così", "cosi", "già", "gia",
+      "può", "puo", "sì", "inviare", "mandare", "risposta", "amico", "fratello",
+    ],
+    strong: "ìò",
+    general: "àèéù",
+  },
+  {
     code: "de",
     words: [
       "hallo", "danke", "guten", "tag", "bitte", "wie", "viel", "kostet",
@@ -175,7 +194,7 @@ const LATIN_WORD_SETS = LATIN_PROFILES.map((profile) => ({
 
 // —— franc-min：成熟的 trigram 语言检测库，中长文本更可靠 ——
 const FRANC_WHITELIST = [
-  "eng", "cmn", "yue", "jpn", "kor", "fra", "spa", "deu", "por", "rus", "ara", "hye", "hin", "ind",
+  "eng", "cmn", "yue", "jpn", "kor", "fra", "spa", "deu", "por", "ita", "rus", "ara", "hye", "hin", "ind",
 ];
 const FRANC_TO_OURS: Record<string, Exclude<TranslateLangCode, "auto">> = {
   eng: "en",
@@ -187,6 +206,7 @@ const FRANC_TO_OURS: Record<string, Exclude<TranslateLangCode, "auto">> = {
   spa: "es",
   deu: "de",
   por: "pt",
+  ita: "it",
   rus: "ru",
   ara: "ar",
   hye: "hy",
@@ -302,6 +322,7 @@ export function resolveTargetLanguage(
     if (/spain|西班牙|es\b|mexico|墨西哥/.test(country)) return { code: "es", source: "country" };
     if (/germany|德国|de\b|austria|瑞士/.test(country)) return { code: "de", source: "country" };
     if (/brazil|brasil|葡萄牙|portugal/.test(country)) return { code: "pt", source: "country" };
+    if (/italy|italia|意大利|\bit\b/.test(country)) return { code: "it", source: "country" };
     if (/russia|俄罗斯|ru\b/.test(country)) return { code: "ru", source: "country" };
     if (/armenia|armenian|հայաստան|\b(?:am|arm)\b/.test(country)) return { code: "hy", source: "country" };
     if (/india|印度|भारत|\b(?:in|ind)\b/.test(country)) return { code: "hi", source: "country" };

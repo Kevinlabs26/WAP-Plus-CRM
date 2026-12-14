@@ -3,6 +3,7 @@ import {
   HEADER_ALIASES,
   STAGE_ALIASES,
   type ImportContactInput,
+  type ImportRowResult,
 } from "./contactImportTypes.ts";
 
 const PLACEHOLDER_NAMES = new Set([
@@ -21,6 +22,20 @@ export type ExistingPhoneMatch = {
   displayName: string;
   hasHumanName: boolean;
 };
+
+export function applyExistingContactMatch(row: ImportRowResult, match?: ExistingPhoneMatch): ImportRowResult {
+  if (!match) return row;
+  return {
+    ...row,
+    status: "skip_dup",
+    reason: "手机号已存在",
+    duplicateSource: "existing_account",
+    existingContactId: match.primaryContactId || undefined,
+    existingContactIds: match.allContactIds,
+    existingContactName: match.displayName || undefined,
+    existingContactHasHumanName: match.hasHumanName,
+  };
+}
 
 /** Parse a single CSV/TSV line supporting escaped quotes. */
 export function splitCsvLine(lineText: string, delimiter: string): string[] {

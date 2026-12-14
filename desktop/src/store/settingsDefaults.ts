@@ -53,6 +53,7 @@ import { normalizeVoiceInputLanguage } from "@/lib/voiceInputLanguage";
 import { resolveTranscriptionConfig, type TranscriptionProvider } from "@/lib/transcriptionConfig";
 import { resolveTranslationConfig, type TranslationProvider } from "@/lib/translationConfig";
 import { DEFAULT_ACCOUNT_ID } from "@/types/account";
+import { folderScopesMatch } from "./accountScope";
 import { normalizePromptFolders, normalizePromptTemplates, type AiPromptFolder, type AiPromptTemplate } from "@/lib/aiPromptScope";
 import { legacySavedPromptPlanSchedules, normalizePromptPlan, normalizePromptPlanBindings, normalizeSavedPromptPlans, type PromptPlan, type SavedPromptPlan } from "@/lib/promptPlans";
 import { isImmediateOutreach, nextScheduledOutreachAt, normalizeOutreachRule, normalizeOutreachRuns, type AiOutreachRule, type AiOutreachRun } from "@/lib/aiOutreachRules";
@@ -982,6 +983,7 @@ export function normalizeLoadedSettings(
       DEFAULT_ACCOUNT_ID;
     merged.waAccounts = pruneGhostDefaultAccounts(merged.waAccounts, {
       preferKeepId: liveGuess,
+      folders: Array.isArray(merged.chatFolders) ? merged.chatFolders : [],
     });
     // 清理：空槽误抄直播 userName
     const liveAcc = merged.waAccounts.find((a) => a.id === liveGuess);
@@ -1268,7 +1270,15 @@ export function normalizeLoadedSettings(
     })
     .sort((a, b) => (a.systemType === "leadInbox" ? -1 : b.systemType === "leadInbox" ? 1 : a.sort - b.sort || a.name.localeCompare(b.name, "zh")));
 
-  const folderIds = new Set(merged.chatFolders.map((f) => f.id));
+  const folderById = new Map(merged.chatFolders.map((folder) => [folder.id, folder]));
+  merged.chatFolders = merged.chatFolders.map((folder) => {
+    if (!folder.parentId) return folder;
+    const parent = folderById.get(folder.parentId);
+    return parent && folderScopesMatch(folder.scope, parent.scope)
+      ? folder
+      : { ...folder, parentId: undefined };
+  });
+  const folderIds = new Set(folderById.keys());
   const primaryByChat = new Map<string, string>();
   for (const f of merged.chatFolders) {
     for (const cid of f.chatIds) primaryByChat.set(cid, f.id);

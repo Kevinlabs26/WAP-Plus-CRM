@@ -49,6 +49,7 @@ import { ImageLibraryPanel } from "@/components/chat/ImageLibraryPanel";
 import { QuickMediaManager } from "@/components/chat/QuickMediaManager";
 import { AiSuggestionCard } from "./AiSuggestionCard";
 import { AiSuggestionReadingControl } from "./AiSuggestionReadingControl";
+import { LocalAiGenerationTimer } from "@/components/ui/LocalAiGenerationTimer";
 import { resolveMyLang } from "@/lib/translateDraft";
 import { AiLocalAgentPanel } from "./AiLocalAgentPanel";
 import {MuseQueueStatus} from "@/components/settings/MuseQueueStatus";
@@ -122,6 +123,7 @@ export function CrmAiPanel() {
   const [followNote, setFollowNote] = useState("");
   const [aiChatInstructionsDraft, setAiChatInstructionsDraft] = useState(() => contacts.find(item => item.id === selectedContactId)?.aiChatInstructions ?? "");
   const [loading, setLoading] = useState(false);
+  const suggestionStartedAt = useRef(0);
   const [aiSource, setAiSource] = useState<string>(settings.aiProvider);
   const [aiFailoverFrom, setAiFailoverFrom] = useState<string>("");
   const [aiError, setAiError] = useState("");
@@ -418,6 +420,7 @@ export function CrmAiPanel() {
     }
     const request = ++generation.current;
     setSuggestionExpansion({key:expansionKey,open:true});
+    suggestionStartedAt.current = Date.now();
     setLoading(true);
     setAiError("");
     try {
@@ -950,16 +953,21 @@ export function CrmAiPanel() {
             <Sparkles className="h-3.5 w-3.5 shrink-0 text-brand" />{t("crmPanel.replySuggestions")}
             <ChevronDown className={cn("h-3 w-3 text-zinc-500 transition-transform",suggestionsOpen&&"rotate-180")} />
           </button>
-          {loading&&<span role="status" className="flex shrink-0 items-center gap-1 text-[10px] text-zinc-500"><Loader2 className="h-3 w-3 animate-spin" />{t("crmPanel.generating")}</span>}
+          {loading&&settings.aiProvider!=="ollama"&&<span role="status" className="flex shrink-0 items-center gap-1 text-[10px] text-zinc-500"><Loader2 className="h-3 w-3 animate-spin" />{t("crmPanel.generating")}</span>}
           {loading&&<Button variant="ghost" size="xs" className="shrink-0 !px-1.5" aria-label={t("common.cancel")} title={t("common.cancel")} onClick={cancelAi}><X className="h-3 w-3" /></Button>}
           {aiReady?<Button variant="ghost" size="xs" className="shrink-0 gap-1 !px-1.5" aria-label={loading?t("crmPanel.generating"):aiSuggestions.length?t("crmPanel.regenerate"):t("crmPanel.generateReply")} disabled={loading} onClick={()=>void refreshAi()}>
             {!loading&&<RefreshCw className="h-3 w-3" />}{t(aiSuggestions.length?"crmPanel.regenerate":"crmPanel.generateReply")}
           </Button>:<Button variant="ghost" size="xs" onClick={()=>setSettingsOpen(true,"ai")}>{t("crmPanel.configureApi")}</Button>}
         </div>
+        {loading && settings.aiProvider === "ollama" && (
+          <div className="mt-1 shrink-0 text-[11px] text-zinc-500">
+            <LocalAiGenerationTimer startedAt={suggestionStartedAt.current} />
+          </div>
+        )}
+        {!loading&&aiError&&<p role="alert" className="mt-2 max-h-24 shrink-0 overflow-y-auto break-words rounded-lg bg-amber-500/10 p-2 text-[11px] text-amber-500">{aiError}</p>}
         {suggestionsOpen&&<div id="crm-reply-suggestion" className="min-h-0 overflow-y-auto">
           {!aiReady?<p className="mt-1 text-[11px] text-zinc-500">{t("crmPanel.noAi")}</p>:<>
             {settings.aiProvider==="muse"&&<MuseQueueStatus/>}
-            {!loading&&aiError&&<p role="alert" className="mt-2 rounded-lg bg-amber-500/10 p-2 text-[11px] text-amber-500">{aiError}</p>}
             {aiSuggestions.length>0&&<>
               <div className="my-1.5 flex items-center justify-between gap-2">
                 <AiSuggestionReadingControl language={readingLanguage} targetLanguage={readingTarget||resolveMyLang(settings)} onChange={language=>{if(language)setReadingTarget(language);setReadingLanguage(language);}} />

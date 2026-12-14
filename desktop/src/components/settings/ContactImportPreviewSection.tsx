@@ -1,4 +1,5 @@
 import { ClipboardPaste } from "lucide-react";
+import { useState } from "react";
 import { Input } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/i18n";
@@ -25,6 +26,12 @@ type PreviewProps = {
   nameRule: ImportNameRule;
   nameOverrides: Record<number, string>;
   onChangeNameOverride: (lineNumber: number, nextValue: string) => void;
+  allocation?: {
+    accounts: { id: string; label: string }[];
+    rowAccounts?: ReadonlyMap<number, string>;
+    overrides: Readonly<Record<number, string>>;
+    onChange: (lineNumber: number, accountId: string) => void;
+  };
 };
 
 function ImportSummaryFilterCards({
@@ -150,8 +157,10 @@ export function ContactImportPreviewSection({
   nameRule,
   nameOverrides,
   onChangeNameOverride,
+  allocation,
 }: PreviewProps) {
   const { t } = useI18n();
+  const [previewLimit, setPreviewLimit] = useState(PREVIEW_ROW_LIMIT);
 
   if (!importAnalysis?.rows.length) {
     return (
@@ -166,7 +175,12 @@ export function ContactImportPreviewSection({
   }
 
   const filteredRows = filterImportRowsForPreview(importAnalysis, activeFilter, duplicateMode);
-  const visiblePreviewRows = filteredRows.slice(0, PREVIEW_ROW_LIMIT);
+  const visiblePreviewRows = filteredRows.slice(0, previewLimit);
+  const nameIndexes = new Map([
+    ...importAnalysis.created,
+    ...importAnalysis.skipped.filter(row => shouldUpdateDuplicateRow(row, duplicateMode)),
+  ].map((row, index) => [row.line, index]));
+  const accountLabels = new Map(allocation?.accounts.map(({ id, label }) => [id, label]));
   const skippedInactiveCount = importAnalysis.skipped.filter(
     (row) => !shouldUpdateDuplicateRow(row, duplicateMode)
   ).length;
@@ -181,25 +195,28 @@ export function ContactImportPreviewSection({
       />
 
       <div className="mt-3 min-h-0 flex-1 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950/45">
-        <table className="w-full min-w-[680px] border-collapse text-left text-[11px]">
+        <table className={cn("w-full border-collapse text-left text-[11px]", allocation ? "min-w-[760px]" : "min-w-[680px]")}>
           <thead className="sticky top-0 z-10 bg-zinc-900 text-zinc-500 shadow-[0_1px_0_#27272a]">
             <tr>
               <th className="w-12 px-3 py-2 font-medium">{t("contactImport.column.row")}</th>
               <th className="w-52 px-3 py-2 font-medium">{t("contactImport.column.name")}</th>
               <th className="w-36 px-3 py-2 font-medium">{t("contactImport.column.phone")}</th>
+              {allocation && <th className="w-36 px-3 py-2 font-medium">{t("contactImport.targetAccountColumn")}</th>}
               <th className="w-32 px-3 py-2 font-medium">{t("contactImport.column.company")}</th>
               <th className="px-3 py-2 font-medium">{t("contactImport.column.status")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-800/70">
-            {visiblePreviewRows.map((row, rowIndex) => {
+            {visiblePreviewRows.map((row) => {
               const rowInput = row.input;
               const isActionableRow =
                 row.status === "ready" || shouldUpdateDuplicateRow(row, duplicateMode);
               const editableName = nameOverrides[row.line] ?? rowInput?.name ?? "";
               const computedFinalName = isActionableRow
-                ? applyImportNameRule(editableName, rowInput?.phone, rowIndex, nameRule)
+                ? applyImportNameRule(editableName, rowInput?.phone, nameIndexes.get(row.line) ?? 0, nameRule)
                 : editableName;
+              const assignedAccount = allocation?.rowAccounts?.get(row.line);
+              const override = allocation?.overrides[row.line] || "";
 
               return (
                 <tr
@@ -232,6 +249,23 @@ export function ContactImportPreviewSection({
                     )}
                   </td>
                   <td className="px-3 py-2 font-mono text-zinc-300">{rowInput?.phone || "—"}</td>
+                  {allocation && <td className="px-3 py-1.5">
+                    {allocation.accounts.length > 0 && (assignedAccount || row.status === "ready") ? (
+                      <select
+                        aria-label={t("contactImport.rowTargetAccount", { line: row.line })}
+                        className="ui-control h-7 w-full max-w-40 px-1 text-[11px]"
+                        value={accountLabels.has(override) ? override : ""}
+                        onChange={event => allocation.onChange(row.line, event.target.value)}
+                      >
+                        <option value="">
+                          {override ? t("contactImport.automaticAllocation")
+                            : assignedAccount ? t("contactImport.automaticAccount", { account: accountLabels.get(assignedAccount) || assignedAccount })
+                            : t("contactImport.distributionUnassigned")}
+                        </option>
+                        {allocation.accounts.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                      </select>
+                    ) : "—"}
+                  </td>}
                   <td className="max-w-40 truncate px-3 py-2 text-zinc-400">
                     {rowInput?.company || "—"}
                   </td>
@@ -243,12 +277,16 @@ export function ContactImportPreviewSection({
             })}
           </tbody>
         </table>
-        {filteredRows.length > PREVIEW_ROW_LIMIT && (
+        {filteredRows.length > previewLimit && (
           <div className="border-t border-zinc-800 px-3 py-2 text-center text-[10px] text-zinc-500">
             {t("contactImport.previewLimit", {
-              preview: PREVIEW_ROW_LIMIT,
+              preview: previewLimit,
               total: filteredRows.length,
             })}
+            <button type="button" className="ml-2 text-brand hover:underline"
+              onClick={() => setPreviewLimit(limit => limit + PREVIEW_ROW_LIMIT)}>
+              {t("contactImport.showMore")}
+            </button>
           </div>
         )}
       </div>

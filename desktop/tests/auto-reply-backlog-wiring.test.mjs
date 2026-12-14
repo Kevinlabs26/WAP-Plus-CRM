@@ -17,7 +17,8 @@ test('auto-reply component scans mode changes after hydration and stops scanning
     '@/lib/appLockRuntime': `export const isAppLockActive=()=>false;`,
     '@/store/messageMemory': `export const retainMessageChats=()=>{};`,
     '@/lib/aiAutoReplyBacklog': `export const createAutoReplyBacklogScheduler=()=>({schedule:(previous,affected)=>globalThis.backlogWiring.calls.push(affected),stop:()=>globalThis.backlogWiring.stopped=true});`,
-    '@/lib/aiAutoReply': `export const onLiveInboundMessages=()=>()=>{},scheduleAutoReplyInbound=()=>{},stopAutoReplies=()=>{},refreshManualTakeovers=()=>{},refreshAutoReplyPause=()=>{},tickAiAutoFollowUps=async()=>{},cancelAiAutoFollowUpsForChat=()=>{},cancelInactiveAiAutoFollowUps=affected=>globalThis.backlogWiring.cleanups.push(affected),stopAiAutoFollowUps=()=>{};`,
+    '@/lib/aiAutoReplyState': `export const onLiveInboundMessages=()=>()=>{};`,
+    '@/lib/aiAutoReply': `export const scheduleAutoReplyInbound=()=>{},stopAutoReplies=()=>{},refreshManualTakeovers=()=>{},refreshAutoReplyPause=()=>{},tickAiAutoFollowUps=async()=>{},cancelAiAutoFollowUpsForChat=()=>{},cancelInactiveAiAutoFollowUps=affected=>globalThis.backlogWiring.cleanups.push(affected),stopAiAutoFollowUps=()=>{};`,
   };
   const built = await build({entryPoints:[root+'src/components/bridge/AiAutoReplier.tsx'],bundle:true,write:false,format:'esm',platform:'node',alias:{'@':root+'src'},plugins:[{name:'boundaries',setup(b){
     b.onResolve({filter:/.*/},a=>mocks[a.path]?{path:a.path,namespace:'mock'}:undefined);
